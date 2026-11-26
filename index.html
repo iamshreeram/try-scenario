@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Hard, scenario-based SRE interview practice: Linux, Kubernetes, networking, SRE practice, scale, observability and agentic AI (130 questions).">
+<title>SRE Scenario MCQ</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to questions</a>
+
+<header class="site-header">
+  <div class="brand">
+    <h1>SRE Scenario MCQ</h1>
+    <p class="tagline">Hard, incident-style multiple choice for SRE interviews</p>
+  </div>
+  <div class="stats">
+    <div class="stat">
+      <span class="stat-label">Score</span>
+      <span class="stat-value" data-testid="score">0 / 0</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Questions</span>
+      <span class="stat-value" data-testid="total">0</span>
+    </div>
+  </div>
+  <div class="header-actions">
+    <button type="button" class="btn ghost" data-testid="theme-toggle">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      <span id="theme-label">Light mode</span>
+    </button>
+    <button type="button" class="btn ghost" data-testid="reset">Reset progress</button>
+  </div>
+  <div class="progress" role="progressbar" aria-label="Questions answered" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+    <span class="progress-fill" data-testid="progress-fill"></span>
+  </div>
+</header>
+
+<main id="main" class="layout">
+  <div class="col-main">
+    <section class="filters" aria-label="Filters">
+      <div class="tabs" role="group" aria-label="Category">
+        <button type="button" class="tab" data-testid="cat-all" aria-pressed="true">All <span class="count" data-count="all"></span></button>
+        <button type="button" class="tab" data-testid="cat-linux" aria-pressed="false">Linux <span class="count" data-count="linux"></span></button>
+        <button type="button" class="tab" data-testid="cat-k8s" aria-pressed="false">Kubernetes <span class="count" data-count="k8s"></span></button>
+        <button type="button" class="tab" data-testid="cat-network" aria-pressed="false">Network &amp; TCP <span class="count" data-count="network"></span></button>
+        <button type="button" class="tab" data-testid="cat-sre" aria-pressed="false">SRE Practice <span class="count" data-count="sre"></span></button>
+        <button type="button" class="tab" data-testid="cat-scale" aria-pressed="false">Scale Scenarios <span class="count" data-count="scale"></span></button>
+        <button type="button" class="tab" data-testid="cat-observability" aria-pressed="false">Observability <span class="count" data-count="observability"></span></button>
+        <button type="button" class="tab" data-testid="cat-agentic" aria-pressed="false">Agentic AI <span class="count" data-count="agentic"></span></button>
+      </div>
+      <div class="filter-row">
+        <label class="field">
+          <span>Difficulty</span>
+          <select data-testid="difficulty">
+            <option value="all">Any</option>
+            <option value="hard">Hard</option>
+            <option value="expert">Expert</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Company style</span>
+          <select data-testid="company">
+            <option value="all">Any</option>
+            <option value="Apple-style">Apple-style</option>
+            <option value="Yahoo-style">Yahoo-style</option>
+            <option value="General">General</option>
+          </select>
+        </label>
+        <label class="field grow">
+          <span>Search</span>
+          <input type="search" data-testid="search" placeholder="Title, tag or question text" autocomplete="off">
+        </label>
+      </div>
+      <div class="toggles">
+        <button type="button" class="toggle" data-testid="unanswered-only" aria-pressed="false">Unanswered only</button>
+        <button type="button" class="toggle" data-testid="review-missed" aria-pressed="false">Review missed</button>
+        <button type="button" class="toggle" data-testid="shuffle" aria-pressed="false">Shuffle order</button>
+      </div>
+    </section>
+
+    <section class="empty" data-testid="empty" hidden>
+      <p data-testid="empty-text">No questions match these filters.</p>
+      <button type="button" class="btn" data-testid="clear-filters">Clear filters</button>
+    </section>
+
+    <article class="card" id="card" hidden>
+      <div class="chips" id="chips"></div>
+      <h2 class="qtitle" data-testid="qtitle"></h2>
+      <div class="callout">
+        <p class="scenario" data-testid="scenario"></p>
+      </div>
+      <p class="question" data-testid="question"></p>
+      <ol class="options" id="options"></ol>
+      <div class="verdict" data-testid="verdict" role="status" aria-live="polite" hidden></div>
+
+      <section class="section" data-testid="explanation" hidden>
+        <h3>How it works</h3>
+        <div class="explain" id="explain-body"></div>
+      </section>
+
+      <section class="section" data-testid="commands" hidden>
+        <h3>Commands to run</h3>
+        <ul class="cmds" id="cmds"></ul>
+      </section>
+
+      <nav class="nav" aria-label="Question navigation">
+        <button type="button" class="btn" data-testid="prev">Previous</button>
+        <button type="button" class="btn" data-testid="next-unanswered">Next unanswered</button>
+        <button type="button" class="btn primary" data-testid="next">Next</button>
+      </nav>
+    </article>
+
+    <section class="results" data-testid="results" hidden>
+      <div id="results-body"></div>
+    </section>
+
+    <section class="dots-wrap" aria-label="Question list">
+      <div class="dots" id="dots"></div>
+      <ul class="legend">
+        <li><span class="swatch sw-unanswered"></span>Unanswered</li>
+        <li><span class="swatch sw-correct"></span>Correct</li>
+        <li><span class="swatch sw-wrong"></span>Wrong</li>
+      </ul>
+      <p class="keys">Keys: 1-4 or A-D answer, N or Right next, P or Left previous, Enter next after answering.</p>
+    </section>
+  </div>
+
+  <aside class="panel" aria-labelledby="diagram-heading">
+    <div class="panel-inner">
+      <h2 id="diagram-heading">Answer diagram</h2>
+      <div class="diagram" data-testid="diagram">
+        <p class="placeholder">Pick an answer to reveal how the failure path works, step by step.</p>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<footer class="site-footer">
+  <p>Educational content, use at your own risk.</p>
+  <p>Company labels (Apple-style / Yahoo-style) describe scenario style and scale, not actual interview provenance.</p>
+</footer>
+
+<script src="assets/logic.js"></script>
+<script src="data/linux.js"></script>
+<script src="data/k8s.js"></script>
+<script src="data/network.js"></script>
+<script src="data/sre.js"></script>
+<script src="data/scale.js"></script>
+<script src="data/observability.js"></script>
+<script src="data/agentic.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

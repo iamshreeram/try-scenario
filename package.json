@@ -1,0 +1,10 @@
+{
+  "name": "try-scenario",
+  "private": true,
+  "description": "SRE scenario MCQ practice site (static, GitHub Pages). Dev dependency is for UI tests only.",
+  "scripts": {
+    "test": "node --test tests/*.test.js && node tests/validate.js",
+    "test:final": "node --test tests/*.test.js && node tests/validate.js --expect 130 && node tests/acceptance.js"
+  },
+  "devDependencies": { "jsdom": "^26.0.0" }
+}
