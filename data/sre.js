@@ -1413,5 +1413,514 @@
         }
       ]
     }
+  },
+  {
+    "id": "S21",
+    "cat": "sre",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "Serial dependencies and an end-to-end availability SLO",
+    "scenario": "A device-telemetry ingestion API handles each request by calling three hard serial dependencies in order: an auth gateway, a device-config service and a storage tier. Each dependency has measured 99.9 percent success over the last 90 days, and a request fails if any one of the three fails. The product lead wants a 99.9 percent SLO for the whole ingestion path and asks the SRE team to confirm it can be met by holding each dependency to its own 99.9 percent target. Assume that the three dependency outcomes are independent for a given request, and that the API code itself almost never fails. The API has no retries and no fallback path for any of the three calls.",
+    "question": "What is the best reasoning about whether the 99.9 percent path SLO is achievable?",
+    "options": [
+      "Each dependency at 99.9 percent gives about 99.9 percent end to end, because the three failures are rare and seldom coincide, so the path SLO can copy the per-dependency target without any extra margin at all.",
+      "Availability multiplies along a hard chain: 0.999 x 0.999 x 0.999 is about 0.997, or 99.70 percent end to end, so a 99.9 percent path needs each dependency near 99.967 percent.",
+      "The path is only as available as its single most reliable dependency, because a healthy link keeps requests moving past the weaker ones, so the 99.9 percent path SLO holds as stated for the whole ingestion flow.",
+      "Replicas inside each tier decide the chain's availability rather than the order of calls, so adding a third replica to each tier lifts the path to 99.9 percent with no change to the chain itself."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: a rare failure in one hop still fails the request on a hard chain, so the misconception is that independent low failure rates leave the end-to-end target unchanged.",
+      "Correct: with three hard serial hops the success probabilities multiply, and 0.999 cubed is about 0.99700, so the path reaches only 99.70 percent; for 99.9 end to end each hop needs the cube root of 0.999, about 99.967 percent.",
+      "Wrong: the path is capped by its weakest hop, not its strongest, so the misconception is that one reliable hop can carry the others through a serial chain.",
+      "Wrong: replicas raise one tier's own availability but cannot remove the hard dependency on the next call, so the misconception is that internal redundancy makes the chain independent of its order."
+    ],
+    "explanation": "Availability is the fraction of requests that succeed. For a request that must pass through several hard dependencies, the request succeeds only when every hop succeeds, so the success probabilities multiply. If each hop is independent with success probability p, the chain succeeds with probability p to the power n. Three hops at 0.999 give 0.999 x 0.999 x 0.999 = 0.997003, about 99.70 percent. The path therefore carries about 0.3 percent failure, three times the 0.1 percent budget of any single hop, and a flat 99.9 percent path SLO cannot be met by three components that each sit exactly at 99.9 percent. This arithmetic assumes that the three dependency outcomes are independent for a given request and that the API's own failures are negligible. Measured availability above the product can come from correlated failures, where hops fail at the same moments: perfectly coincident failures on a hard chain of 99.9 percent hops would give 99.9 percent. It can also come from measuring different populations or time windows for each hop. It does not by itself prove that a fallback exists, and it does not prove that the dependencies are non-serial.\n\nThe reverse calculation is what a designer needs. To reach 0.999 end to end across three hops, each hop needs p with p cubed equal to 0.999. The cube root of 0.999 is about 0.999667, so each dependency must reach about 99.967 percent, which leaves about 0.033 percent failure per hop. Improving only one hop does not fix the path: 0.999 x 0.999 x 0.999667 is about 99.7669 percent, still well below 99.9. All three hops must reach about 99.9667 percent, or the hops must be allocated so that their product reaches 0.999. Replication does not change the chain arithmetic. Parallel replicas inside one tier raise that tier's own availability, using 1 - (1 - a)^n for n independent replicas, but the chain still multiplies across tiers, because a request still needs one healthy replica of every tier.\n\nHow to confirm: measure success for each dependency and for the whole path over the same window, from the same request IDs, rather than trusting a per-service dashboard. If the end-to-end ratio is close to the product of the per-hop ratios, the chain behaves as serial arithmetic predicts. If measured path availability materially exceeds the product, check cross-dependency failure correlation, measurement populations and windows, and possible retries or fallbacks; this difference alone does not establish that the dependencies are not hard serial dependencies.\n\nHow to fix: choose one of three levers and state it in the SLO document. Set the path SLO to 99.7 percent if the product accepts that. Improve all three hops to about 99.967 percent, or give another allocation whose product reaches 0.999, for example two hops at 99.99 percent and one at 99.95 percent, which multiply to about 99.93 percent. Or remove a hop, or add a cache, retry or fallback that makes one hop less than fully hard, and then re-measure the dependency as it actually behaves. Prevention: keep a dependency budget table next to every path SLO, so the arithmetic is visible when a new hop is added.",
+    "commands": [
+      "python3 -c 'print(0.999**3, 0.999**(1/3), 0.999*0.999*0.999667)'",
+      "promtool query instant http://prometheus.internal:9090 'sum(rate(ingest_dependency_errors_total[30d])) by (dependency)'",
+      "kubectl -n ingest logs deploy/ingest-api --since=1h | grep -c 'dependency=auth status=error'",
+      "kubectl -n ingest get deploy ingest-api -o wide"
+    ],
+    "tags": [
+      "slo",
+      "availability",
+      "serial-dependencies",
+      "error-budget",
+      "math"
+    ],
+    "flow": {
+      "title": "Serial hops multiply, not add",
+      "steps": [
+        {"t": "Path SLO set to 99.9 percent", "d": "The product asks for 99.9 percent end to end across the ingestion path.", "k": "check"},
+        {"t": "Each hop measured at 99.9 percent", "d": "Auth, config and storage each show 99.9 percent over 90 days.", "k": "check"},
+        {"t": "Assume the chain keeps 99.9", "d": "Teams copy the per-hop target onto the whole path with no arithmetic.", "k": "bad"},
+        {"t": "Multiply: 0.999 cubed is about 99.70", "d": "A request needs all three hops, so their success probabilities multiply.", "k": "cmd"},
+        {"t": "Pick a lever and budget the hops", "d": "Lower the path SLO, harden all three hops to about 99.967 percent, or give another allocation whose product reaches 0.999.", "k": "cmd"},
+        {"t": "Path SLO set from the real product", "d": "The path SLO now matches the arithmetic and the dependency budget table.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "Google SRE - Defining slo: service level objective meaning", "url": "https://sre.google/sre-book/service-level-objectives/"},
+      {"title": "Google SRE - Embracing risk and reliability engineering book", "url": "https://sre.google/sre-book/embracing-risk/"}
+    ]
+  },
+  {
+    "id": "S22",
+    "cat": "sre",
+    "difficulty": "hard",
+    "company": "Yahoo-style",
+    "title": "Incident command roles during a sev1 mail outage",
+    "scenario": "A sev1 at 02:40 has stopped outbound mail for 12 percent of users because a queue-routing change went out in the afternoon. Three engineers begin editing the queue configuration at the same time from separate terminals, and a director asks in a direct message for status. Nobody knows which edits are live, and the on-call manager has not named who is making the mitigation decision. The next shift is due to arrive in 40 minutes.",
+    "question": "Which incident-command structure best restores control of this sev1?",
+    "options": [
+      "Let each senior engineer apply the fix they believe in as soon as it is ready, since speed matters most in a sev1, and reconcile the order of the edits in the postmortem once mail is flowing again.",
+      "Keep the status in each engineer's own notes and answer the director in direct messages one by one, since a shared channel slows responders and the most senior person can decide the next step alone.",
+      "Pause all changes until the postmortem is written so the root cause can be documented cleanly, and let the on-call manager announce recovery once the queue has drained by itself.",
+      "Name one incident commander who owns the overall state and the mitigation call, give one operator the only hands on the queue config, assign a planning lead to log every change and handoff, and post updates to one channel on a fixed cadence."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: uncoordinated changes made with good intent can make an incident worse, so the misconception is that the speed of individual action beats a single owner of the state.",
+      "Wrong: private status keeps the incident picture away from the people who need it, so the misconception is that a senior engineer can hold the whole state alone without a shared log.",
+      "Wrong: pausing all work leaves the outage running and the state undocumented, so the misconception is that the postmortem, not the live incident, should drive the response.",
+      "Correct: the commander holds the high-level state and the mitigation decision, one operator avoids conflicting edits, the planning lead logs changes and handoffs so they can be reverted, and one channel on a fixed cadence keeps interested parties informed."
+    ],
+    "explanation": "A sev1 is a coordination problem before it is a technical one. Responders can only change a system safely when they share one picture of what has changed, who is acting and who decides. The incident command structure exists to create that picture. The incident commander holds the high-level state of the incident and makes the mitigation call. Operations work, meaning the hands-on changes to a system, is kept separate from planning, which covers filing bugs, arranging handoffs and recording how the system has diverged from normal so it can be reverted afterwards.\n\nIn this scenario three engineers edit the same queue configuration from separate terminals. Each edit may be sensible on its own, but together they leave the live state unknown, and the director's status question cannot be answered from any single place. Uncoordinated changes made with good intent are a well-known way to make an incident worse, because nobody can tell which change caused which effect. The first move is to stop the parallel edits and name one owner for the state and one operator for the edits.\n\nHow to confirm the current state before any change: read the live config, the rollout history and the recent events, and compare them with the change log. Those reads tell the commander what is live, what was changed and what the queue is doing now. Only then does the commander choose a mitigation, and one operator applies it.\n\nCommunication should run through one recognised channel that acts as the communications log, with updates at a fixed cadence, for example every 15 minutes, even when the update is that nothing has changed. Interested parties then know where to look and do not interrupt responders privately. A planning lead keeps the timeline and the reversal list, so the postmortem and any rollback work from an accurate record.\n\nHow to hand over: at shift change the incoming team takes over the commander role explicitly, reads the log, and only then starts changing anything. The incident closes only after mail is flowing and the postmortem has started. Prevention: rehearse these roles in game days, and keep the commander rota and change-freeze rules in the runbook so that a second sev1 does not start in the same confusion.",
+    "commands": [
+      "kubectl -n mail get configmap queue-routing -o yaml",
+      "kubectl -n mail rollout history deploy/queue-router",
+      "kubectl -n mail get events --sort-by=.lastTimestamp | tail -n 20",
+      "kubectl -n mail rollout status deploy/queue-router --timeout=120s"
+    ],
+    "tags": [
+      "incident-command",
+      "sev1",
+      "communication",
+      "roles",
+      "coordination"
+    ],
+    "flow": {
+      "title": "Sev1 coordination restored",
+      "steps": [
+        {"t": "Mail down for 12 percent of users", "d": "A queue-routing change from the afternoon stops delivery for 12 percent of users at 02:40.", "k": "bad"},
+        {"t": "Three engineers edit queue config", "d": "Separate terminals push overlapping edits to the same live configuration.", "k": "bad"},
+        {"t": "Nobody knows which edits are live", "d": "The director's status question has no single answer, because no change log exists.", "k": "check"},
+        {"t": "Name one commander and one operator", "d": "The commander owns the state and the mitigation call; one operator makes the edits.", "k": "cmd"},
+        {"t": "Read live config, history and events", "d": "Compare the live state with the change log before any new edit is made.", "k": "cmd"},
+        {"t": "One channel, fixed update cadence", "d": "Status posts at a set interval keep interested parties informed without interrupting responders.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "Google SRE - Incident Management: Key to Restore Operations", "url": "https://sre.google/sre-book/managing-incidents/"}
+    ]
+  },
+  {
+    "id": "S23",
+    "cat": "sre",
+    "difficulty": "expert",
+    "company": "Apple-style",
+    "title": "Game-day experiment with blast radius and abort rule",
+    "scenario": "A device-config service runs in three zones behind a load balancer, and the team wants to learn whether devices still receive config when one zone's config pods are killed. The steady-state outcome measure is the share of device check-ins that receive a valid config within 15 minutes, which has held at 99.95 percent for four weeks. Because that window lags new harm, the team also tracks check-in failure rate, config queue age and healthy capacity in each zone, and it has agreed an impact budget for affected devices. The plan is a game day on a Tuesday morning with the on-call lead present, and leadership wants no customer-visible loss beyond a short blip.",
+    "question": "Which experiment design best tests the hypothesis while keeping the blast radius small?",
+    "options": [
+      "Keep the 15-minute delivery ratio as the outcome measure, add fast guardrails on check-in failures, queue age and zone capacity, cap the run at 30 minutes, kill an exact 10 percent cohort in one zone, and stop on any guardrail breach.",
+      "Kill every config pod in all three zones at once, because a total outage is the only way to prove devices fall back to cached config, and watch the dashboards for the whole window.",
+      "Run it only in staging, since production behaviour is unknown, and declare the production result safe when staging shows no failed check-ins over the same window.",
+      "Inject the fault with no abort rule and let the test run for the full two hours, because stopping early biases the data and an abort threshold would hide the failure mode the team is trying to learn about from this exercise, before anyone draws a conclusion from it."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: it states an outcome measure, a falsifiable hypothesis, an exact cohort of 10 percent of pods in one zone with the other zones as control, fast guardrails, a time cap and an impact budget, which limit and monitor the risk rather than guaranteeing a bound.",
+      "Wrong: killing every config pod removes the control and makes the blast radius unbounded, so the misconception is that more failure always gives more learning.",
+      "Wrong: staging does not reproduce production traffic and device mix, so a clean staging run proves little, and the misconception is that a non-representative environment is safe to call production-ready.",
+      "Wrong: an experiment with no abort rule can run past the point of customer harm, so the misconception is that stopping early invalidates the result rather than limiting and monitoring the fallout."
+    ],
+    "explanation": "A game day is an experiment, not a stunt. Its purpose is to test a hypothesis about how the system behaves under a specific fault, and the design decides whether the answer is trustworthy and whether the run is safe. Start with a measurable steady state, a number that shows the system behaving normally. Here it is the share of device check-ins that receive a valid config within 15 minutes, which has held at 99.95 percent for four weeks. The hypothesis is that the ratio stays above 99.9 percent when one zone's config pods are killed. If it does not hold, the difference between control and experiment is what you learn from.\n\nThe control group matters. The two zones that keep their pods are the control, and the zone with killed pods is the experiment, so both are compared under the same traffic and time. Without a control, a dip that coincides with a traffic change would look like a fault effect.\n\nBlast radius is the second design decision. Killing every config pod in every zone removes the control entirely and makes the fallout unbounded, which is an outage, not an experiment. The population is 30 config pods in zone A. The cohort is exactly 3 of them, 10 percent, selected by a label selector set before the run, so the deletion is precisely 10 percent of pods. This is a deliberate fraction of capacity, not a guarantee of limited harm: the remaining pods and the other zones absorb the load, and the impact is monitored with the guardrails below. Expansion should come step by step, and only after a clean result.\n\nAbort criteria must be written before the start, and they must react faster than the outcome measure. The 15-minute delivery ratio matures slowly and so lags new harm, which is why the design adds fast guardrails, each evaluated over a 1 to 2 minute window: the check-in failure rate, the config queue age, and the healthy config pods left in zone A. The thresholds for these guardrails are team choices tied to the agreed impact budget, not values taken from a published standard. The run has a maximum duration of 30 minutes and stops at that point regardless of the results. Any guardrail breach stops the injection, and the Deployment controller recreates the cohort pods, so restoration is controller-managed and the operator confirms the replica count. Before the day, agree the thresholds with the service owner and the on-call lead, watch the guardrails throughout, and rehearse the stop step with induced immediate check-in failures: the guardrails must trip and restoration must complete well before the 15-minute outcome matures.\n\nHow to confirm the result: compare the experimental zone with the control zones over the same window, check that the controller restored the replica count, and check that devices caught up on the config they missed. Prevention: once the first run has been safe, automate the experiment and repeat it on a schedule.",
+    "commands": [
+      "kubectl -n device-config get pods -l app=config,zone=zone-a -o name | wc -l",
+      "kubectl -n device-config label pod config-zone-a-7d9f config-zone-a-2b41 config-zone-a-9c03 chaos-cohort=selected",
+      "kubectl -n device-config delete pod -l chaos-cohort=selected --wait=false",
+      "promtool query instant http://prometheus.internal:9090 'sum(rate(config_checkins_failed_total[2m])) / sum(rate(config_checkins_total[2m]))'",
+      "promtool query instant http://prometheus.internal:9090 'max(config_queue_age_seconds)'",
+      "promtool query instant http://prometheus.internal:9090 'min(config_zone_a_healthy_pods)'",
+      "promtool query instant http://prometheus.internal:9090 'sum(rate(config_checkins_delivered_total[15m])) / sum(rate(config_checkins_total[15m]))'",
+      "kubectl -n device-config rollout status deploy/config-service --timeout=120s"
+    ],
+    "tags": [
+      "chaos",
+      "game-day",
+      "blast-radius",
+      "abort-criteria",
+      "experiment"
+    ],
+    "flow": {
+      "title": "Guarded game-day fault with fast abort",
+      "steps": [
+        {"t": "Steady state: 99.95 percent in 15 min", "d": "Device check-ins receive valid config within 15 minutes at a stable ratio.", "k": "check"},
+        {"t": "Hypothesis: ratio stays above 99.9", "d": "Killing config pods in one zone should not pull the ratio below 99.9 percent.", "k": "check"},
+        {"t": "Label 3 of 30 zone A pods, delete them", "d": "An exact 10 percent cohort is deleted, and zones B and C remain as control.", "k": "cmd"},
+        {"t": "Fast guardrail breached within 2 minutes", "d": "Check-in failure rate, queue age or healthy pods cross a team-set threshold.", "k": "bad"},
+        {"t": "Stop injection; controller restores", "d": "Operators stop the run; the controller recreates the cohort and the replica count is verified.", "k": "cmd"},
+        {"t": "Ratio back to steady state", "d": "The ratio recovers, and the learning and the abort decision are recorded.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "PRINCIPLES OF CHAOS ENGINEERING - Principles of chaos engineering", "url": "https://principlesofchaos.org/"}
+    ]
+  },
+  {
+    "id": "S24",
+    "cat": "sre",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "Canary with too little evidence to promote",
+    "scenario": "A pricing-rules service is canaried to 5 percent of checkout traffic in one region. After 10 minutes the canary has served 1,200 requests with 5 server errors, which is 0.42 percent, while the concurrent control served 22,800 requests with 68 errors, which is 0.30 percent. The team's baseline from last week was 0.10 percent, and the release manager wants to promote because the canary is within 0.2 percentage points of control, proposing to check the interval every few minutes and promote as soon as the gap clears that margin.",
+    "question": "What is the best next step for this canary?",
+    "options": [
+      "Roll back the canary now, because any rise in errors over the week-old baseline is a regression, and a release should never be promoted with a higher error ratio than the previous release had, in any region, at any time of day, whatever the release schedule says.",
+      "Promote the release, because the gap is under 0.2 percentage points and the canary stayed quiet for ten minutes, so waiting further only delays the rollout to the other regions.",
+      "Keep the canary at 5 percent against the concurrent control until a predefined sample size and endpoint are reached, analysed with a sequentially valid method, and promote only on those criteria with stated rollback and exposure limits.",
+      "Compare the canary with the full fleet average over the past day, because a larger denominator reduces noise, and promote if the fleet error ratio stays flat during the same ten minutes of traffic, which is what matters for the decision."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: a week-old baseline is a before-and-after comparison confounded by traffic differences, so the misconception is that any rise over last week is proof of a regression.",
+      "Wrong: a 0.12 point gap over 1,200 requests is within noise, and a gap under an arbitrary margin is not a promotion criterion, so the misconception is that a short quiet window proves safety.",
+      "Correct: a concurrent control removes the traffic confound, a predefined sample size and endpoint with a sequentially valid method stops repeated looks from manufacturing a promotion, and rollback and exposure limits are fixed in advance.",
+      "Wrong: a fleet-wide average mixes the canary into its own control and dilutes the signal, so the misconception is that a bigger denominator is the same as a concurrent comparison."
+    ],
+    "explanation": "A canary is a controlled comparison. The subset that runs the new release is compared with a control running the old one, at the same time, under the same traffic mix. That concurrency separates a real signal from normal variation. Comparing today's canary with last week's baseline mixes the release effect with weekday patterns, load and upstream changes, so a difference can appear or vanish for reasons that have nothing to do with the code.\n\nLook at the counts before the rates. The canary served 1,200 requests with 5 errors, a rate of 0.42 percent. The control served 22,800 requests with 68 errors, a rate of 0.30 percent. The gap is 0.12 percentage points. A pooled-null two-proportion approximation, which assumes both groups share one error rate, puts the standard error of that difference at roughly 0.16 percentage points. The gap is less than one such standard error, so it cannot separate a real regression from chance. That figure is only an approximation for a single fixed-sample look. A short quiet window does not prove safety either.\n\nWhat should happen next is a decision rule written before the test. The team fixes the margin, the maximum sample size or evaluation endpoint, the maximum exposure of traffic to the canary, and the rollback criterion. Repeatedly inspecting an ordinary fixed-sample interval every few minutes and promoting when it first clears the margin inflates false promotions, so the check must either run to the predefined endpoint or use a sequentially valid method that accounts for repeated looks. Any increase in canary share is decided in advance, within the exposure limit. The release is promoted only when the predefined criteria are met, and it is rolled back if they show a clear regression.\n\nHow to confirm: compare canary and control in the same time window, look at error counts as well as rates, and check that both groups saw a similar request mix. Prevention: keep the decision criteria in the rollout definition, so every release is judged the same way.",
+    "commands": [
+      "kubectl -n pricing get deploy -l track=canary -o wide",
+      "promtool query instant http://prometheus.internal:9090 'sum by (track) (rate(http_requests_total{code=~\"5..\"}[10m])) / sum by (track) (rate(http_requests_total[10m]))'",
+      "kubectl -n pricing rollout status deploy/pricing-rules-canary --timeout=120s",
+      "kubectl -n pricing get events --sort-by=.lastTimestamp | tail -n 20"
+    ],
+    "tags": [
+      "canary",
+      "statistics",
+      "release",
+      "promotion",
+      "control-group"
+    ],
+    "flow": {
+      "title": "Canary judged against a concurrent control",
+      "steps": [
+        {"t": "Canary at 5 percent of checkout", "d": "The new pricing rules serve 5 percent of checkout traffic in one region.", "k": "check"},
+        {"t": "Canary 0.42 percent, control 0.30", "d": "Ten minutes of counts show a 0.12 point gap on small canary volume.", "k": "check"},
+        {"t": "Compare with last week's 0.10 percent", "d": "A before-and-after baseline mixes release effects with weekday traffic.", "k": "bad"},
+        {"t": "Gap is under one standard error", "d": "The 0.12 point gap is smaller than the roughly 0.16 point standard error.", "k": "cmd"},
+        {"t": "Run to predefined endpoint, within exposure", "d": "Collect the agreed sample against the concurrent control inside the maximum exposure.", "k": "cmd"},
+        {"t": "Promote only on predefined criteria", "d": "The release moves on when the margin written in advance is met.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "Google SRE - Canary Release: Deployment Safety and Efficiency", "url": "https://sre.google/workbook/canarying-releases/"}
+    ]
+  },
+  {
+    "id": "S25",
+    "cat": "sre",
+    "difficulty": "expert",
+    "company": "Yahoo-style",
+    "title": "N+2 sizing with zone failure domains",
+    "scenario": "A product search cluster must serve a peak of 14,000 queries per second, and load tests show each cluster starts to fail at about 4,000 queries per second. The service runs in three availability zones with four clusters in total, two of them in zone A, so the peak is served with headroom only when every cluster is healthy. A recent maintenance took zone A down for 20 minutes, and the two surviving clusters each carried about 7,000 queries per second against a tested limit of 4,000.",
+    "question": "Which capacity plan meets N+2 for this peak while tolerating the loss of a zone?",
+    "options": [
+      "Four clusters with one per zone plus one extra, since 14,000 divided by 4,000 rounds up to four and the breaking point was measured under test, so the extra headroom is unnecessary.",
+      "Five clusters sized from the average of 9,000 queries per second, because averages are what capacity models should use and the autoscaler handles the peaks as they arrive.",
+      "Six clusters spread over three zones with two per zone, so that losing one zone leaves four clusters carrying 3,500 queries per second each, below the 4,000 tested limit, and the plan still covers two failures.",
+      "Six clusters placed in one zone for simpler peering, since two spare clusters cover any single host failure and zone outages are rare enough that they can be ignored for a tier of this size."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: four clusters is N, which leaves no spare for a single cluster failure, let alone a zone loss, so the misconception is that the failure-free breaking point is the sizing target.",
+      "Wrong: sizing from the average hides the peak and assumes the autoscaler reacts before the peak arrives, so the misconception is that scaling on demand replaces headroom.",
+      "Correct: N is 14,000 divided by 4,000, which is 3.5, rounded up to 4; N+2 gives 6. Two per zone means a zone loss removes two clusters, leaving four at 3,500 queries per second each, which is 87.5 percent of the 4,000 limit.",
+      "Wrong: placing every spare in one zone makes that zone a single failure domain for the whole service, so the misconception is that spare count alone is the same as zone-level headroom."
+    ],
+    "explanation": "Capacity planning for a service counts failure domains, not just machines. Start with the load one unit can carry before it fails. Here the breaking point is 4,000 queries per second, measured in a load test. Divide the peak by that number to get the minimum unit count N: 14,000 divided by 4,000 is 3.5, rounded up to 4. N assumes every unit is healthy, which is the least likely condition during an incident. N+2 adds two units so the service keeps headroom when two units are lost.\n\nWhere the units sit matters as much as how many there are. The current plan has four clusters with two in zone A. Losing zone A removes half the capacity, so the two survivors each take 14,000 divided by 2, which is 7,000 queries per second, 175 percent of the tested limit. Overload on survivors can then spread across the service, as crashing units push more load onto the rest. A plan of six clusters, two per zone, makes a zone loss remove two of six units. The four survivors carry 14,000 divided by 4, which is 3,500 queries per second each, 87.5 percent of the limit, so no survivor passes its tested breaking point.\n\nThe incident is the case a plan like this must survive. Capacity planning lowers the chance of a cascading failure but cannot guarantee protection against unexpected traffic, so it should be paired with load tests of the breaking point and with graceful shedding at the edge.\n\nHow to confirm: count clusters per zone, read the per-zone query rate, and compute the per-survivor load for each zone-loss case. Prevention: rerun the arithmetic whenever the peak or the tested limit changes, and treat the loss of each zone as a required test.",
+    "commands": [
+      "kubectl get nodes -L topology.kubernetes.io/zone",
+      "kubectl -n search get pods -o wide",
+      "promtool query instant http://prometheus.internal:9090 'sum by (zone) (rate(search_queries_total[5m]))'",
+      "kubectl -n search describe hpa search-cluster"
+    ],
+    "tags": [
+      "capacity",
+      "n-plus-two",
+      "failure-domain",
+      "zones",
+      "cascading-failure"
+    ],
+    "flow": {
+      "title": "Zone loss removes two of four clusters",
+      "steps": [
+        {"t": "Peak 14,000 QPS, limit 4,000 each", "d": "Load tests set the per-cluster breaking point and the peak sets the demand.", "k": "check"},
+        {"t": "Four clusters, two in zone A", "d": "The current layout puts half the capacity in one failure domain.", "k": "check"},
+        {"t": "Zone A maintenance removes two", "d": "Taking zone A down for 20 minutes removes both clusters that sat there.", "k": "bad"},
+        {"t": "Two survivors take 7,000 QPS each", "d": "Each survivor runs at 175 percent of its tested limit for 20 minutes.", "k": "bad"},
+        {"t": "Size to N+2: six, two per zone", "d": "Six clusters spread evenly keep each zone loss within the tested limit.", "k": "cmd"},
+        {"t": "Zone loss leaves 3,500 QPS each", "d": "Four survivors carry 87.5 percent of the limit, which is within tested headroom.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "Google SRE - Cascading Failures: Reducing System Outage", "url": "https://sre.google/sre-book/addressing-cascading-failures/"}
+    ]
+  },
+  {
+    "id": "S26",
+    "cat": "sre",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "Postmortem action items that prevent a repeat",
+    "scenario": "The third cache eviction outage in six months took product detail pages down for 47 minutes after a config push set an eviction limit that the nodes could not satisfy. The postmortem draft lists three action items, 'improve monitoring', 'be more careful with config pushes' and 'the platform team to review cache settings', all at equal priority with one tracking bug for the whole group. Two earlier postmortems had similar items, and both were closed without any change to the config path.",
+    "question": "Which rewrite of the action items most likely prevents a fourth repeat?",
+    "options": [
+      "Give each item one named owner, a measurable done condition and a tracked high-priority bug, and make the top item systemic: a CI gate that rejects eviction settings above a safe share of node memory, plus an alert on eviction rate.",
+      "Ask the platform team to take ownership as a group, raise all three items to high priority and close them when the sprint review agrees they are done.",
+      "Write a longer narrative of the timeline and circulate it to every service team, because the outage repeated mainly because later engineers had not read the earlier postmortems, and wider awareness closes that gap for good across every team.",
+      "Add a client-side retry budget to the product detail service and a dashboard panel for cache hit ratio, then review both items at the next incident review, since a stronger client is what turns each cache outage into a non-event for users."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: each item has one owner, a measure and a tracked high-priority bug, and the top fix is systemic, a gate that rejects the unsafe setting, so a repeat is caught before deploy rather than remembered after the fact.",
+      "Wrong: a group owner means nobody is accountable and sprint review is not verification, so the misconception is that collective ownership and a closure vote are enough follow-up.",
+      "Wrong: documentation spreads knowledge but leaves the unsafe config path open, so the misconception is that people reading a postmortem will prevent the same failure.",
+      "Wrong: a client retry budget and a dashboard treat the symptoms and leave the config path unchanged, so the misconception is that a symptom fix is the same as a systemic one."
+    ],
+    "explanation": "Postmortem action items are the part of an incident review that changes future behaviour, so their quality decides whether the next outage is different. A useful item has one owner, the single point of contact accountable for follow-up. It has a priority, so it is not buried among equal-weight items. It uses measurable wording, so a reviewer can tell when it is done. And it has a tracked bug, because an item without a ticket is effectively not an action.\n\nThe items in this scenario fail each test. Improve monitoring has no measure. Be more careful is a reminder, not a change. The platform team to review names a group, which means nobody is accountable. All three sit at equal priority with one bug for the group. Two earlier incidents closed with similar items, and the outage repeated, which is the warning sign: the follow-up was closed while the config path that allowed the bad setting stayed open.\n\nTest each fix for whether it is symptomatic or systemic. A symptomatic fix repairs this instance, such as reverting one setting or adding a client retry budget, and leaves the path open. A systemic fix changes the path. Here that means a validation gate in the config pipeline that rejects an eviction limit above a safe share of node memory before it reaches production, plus an alert on eviction rate, so a setting that slips through is seen within minutes. The gate is the priority item, and the alert is the backstop.\n\nHow to confirm an item works: after it lands, test it. Feed the gate a known-bad setting in CI and check that it fails, and check in a staging drill that the alert fires. Reopen the item if the same class of incident returns. Keep the review blameless: the question is which design gap let the setting reach production, not who typed it.\n\nPrevention: review open action items at each incident review, and escalate any item past its due date, so follow-up is tracked rather than assumed.",
+    "commands": [
+      "kubectl -n catalog get configmap cache-tuning -o yaml",
+      "git -C catalog-config log --oneline -n 10 -- cache-tuning.yaml",
+      "kubectl -n catalog get events --field-selector reason=Evicted --sort-by=.lastTimestamp",
+      "grep -rn 'eviction' ci/validate/ | head -n 5"
+    ],
+    "tags": [
+      "postmortem",
+      "action-items",
+      "systemic-fix",
+      "cache",
+      "follow-up"
+    ],
+    "flow": {
+      "title": "Vague items recur; a systemic gate closes the path",
+      "steps": [
+        {"t": "Third cache eviction outage in 6 months", "d": "Product detail pages are down for 47 minutes after a config push.", "k": "bad"},
+        {"t": "Action items at equal priority, one bug", "d": "The draft lists three items with no owner per item and one shared bug.", "k": "check"},
+        {"t": "Items say improve, careful, review", "d": "None of the three items has a measure or changes the config path.", "k": "bad"},
+        {"t": "Rewrite: owner, measure, priority, bug", "d": "Each item gets one owner, a done condition and a high-priority tracked bug.", "k": "cmd"},
+        {"t": "Add CI gate on eviction settings", "d": "The validation step rejects an eviction limit above a safe share of node memory.", "k": "cmd"},
+        {"t": "Gate rejects unsafe setting pre-deploy", "d": "The bad setting is caught in CI, and the eviction alert covers anything that slips through.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "Google SRE - Postmortem Practices for Incident Management", "url": "https://sre.google/workbook/postmortem-culture/"}
+    ]
+  },
+  {
+    "id": "S27",
+    "cat": "sre",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "Load shedding by criticality, not a flat rate limit",
+    "scenario": "During a holiday peak, a product-search and checkout gateway runs at 130 percent of tested capacity, with queues growing and p99 latency above 10 seconds. The team added an edge rule of 100 requests per second per client IP, which reduced load but also rejected checkout calls from busy store clients, who share an IP. Browse and batch-export calls carry a sheddable tag in the request headers, while checkout calls carry a critical tag.",
+    "question": "Which overload strategy best protects checkout while the service is over capacity?",
+    "options": [
+      "Keep the flat 100 requests per second per client rule at the edge, since a uniform cap is fair to every caller, treats checkout the same as any other request, and keeps the policy simple to explain to partners.",
+      "Let the queue grow in FIFO order with a 30 second client timeout, because fewer rejected requests means fewer lost sales and the autoscaler will eventually add the capacity needed to clear the backlog.",
+      "Turn off all shedding during the peak so every request gets a full answer, and add capacity after the event, because a user who sees a 503 on any path is a lost customer regardless of which call failed.",
+      "Shed by criticality: reject sheddable browse and export calls with HTTP 503 once in-flight requests pass a limit, reserve enough capacity for checkout, and drop queued work that has waited too long."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: a flat per-client cap ignores what each request is worth and rejects checkout from shared client IPs, so the misconception is that fairness across callers is the goal during overload.",
+      "Wrong: queueing without shedding raises latency for every request and serves work after clients have given up, so the misconception is that a deeper queue is free capacity.",
+      "Wrong: removing shedding lets the service run past its limits and fail more broadly, so the misconception is that a full answer for every request beats serving critical requests reliably.",
+      "Correct: sheddable traffic is rejected early with 503 when in-flight work passes a limit, capacity is kept for critical checkout, and stale queued work is dropped, so shedding lands on the lower tiers first."
+    ],
+    "explanation": "Overload is a question of what to refuse, not whether to refuse. A service past its capacity will drop work; the choice is whether it drops the work that matters least. A flat per-client rate limit answers a different question, how much each caller may send, and it cannot see what a request is worth. Here the cap was applied per client IP, and busy store clients share IPs, so checkout calls were rejected along with browse traffic. The rule reduced load but chose the wrong victims.\n\nThe better approach tags each request with a criticality. Checkout is critical and must be served. Browse and batch exports are sheddable: they can be retried later or shown with partial data. When in-flight requests pass a limit, the server rejects sheddable requests with HTTP 503 early, before they consume memory or threads, and it keeps enough capacity for critical traffic, so shedding lands on the lower tiers first. Queued work that has already waited too long is dropped as well, because nobody is still waiting for it.\n\nCapacity has to exist for the critical tier. Shedding does not create capacity for checkout; it protects capacity that is already provisioned. If the critical tier alone exceeds what the service can serve, shedding will not save it, and the answer is more capacity or a degraded checkout path.\n\nHow to confirm: break the 503 count down by criticality. Sheddable rejections should rise while critical rejections stay near zero, and queue wait for the critical tier should stay flat. Prevention: keep the criticality tags in the client libraries, load-test the shedding path before the peak, and document which tiers are shed first. The tier names here are generic; use whatever names your platform defines.",
+    "commands": [
+      "kubectl -n gateway top pods",
+      "promtool query instant http://prometheus.internal:9090 'sum by (criticality, code) (rate(gateway_requests_total[1m]))'",
+      "kubectl -n gateway get configmap shedding-policy -o yaml",
+      "kubectl -n gateway describe hpa gateway"
+    ],
+    "tags": [
+      "load-shedding",
+      "criticality",
+      "overload",
+      "rate-limiting",
+      "graceful-degradation"
+    ],
+    "flow": {
+      "title": "Shed sheddable traffic, keep checkout",
+      "steps": [
+        {"t": "Gateway at 130 percent of capacity", "d": "Queues grow and p99 latency exceeds 10 seconds during the holiday peak.", "k": "bad"},
+        {"t": "Flat 100 rps per client IP", "d": "The edge rule rejects checkout from store clients that share an IP.", "k": "bad"},
+        {"t": "Break 503s down by criticality", "d": "Count rejections per tier to see which traffic is being refused.", "k": "check"},
+        {"t": "Sheddable tiers return 503 at limit", "d": "Browse and export requests are rejected early once in-flight work passes the limit.", "k": "cmd"},
+        {"t": "Reserve capacity for critical checkout", "d": "Capacity is kept for critical tags, and stale queued work is dropped.", "k": "cmd"},
+        {"t": "Critical 503s near zero, checkout healthy", "d": "Sheddable rejections rise while checkout latency and errors stay in bounds.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "Google SRE - Cascading Failures: Reducing System Outage", "url": "https://sre.google/sre-book/addressing-cascading-failures/"},
+      {"title": "Google SRE: Load Balancing with Client Side Throttling", "url": "https://sre.google/sre-book/handling-overload/"}
+    ]
+  },
+  {
+    "id": "S28",
+    "cat": "sre",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "Prioritising automation from a toil measurement",
+    "scenario": "A four-person SRE team for a device-firmware fleet logged its operational time for two weeks. Certificate rotation for new device regions is done by hand and takes about 14 hours a week, growing with each region added. Ticket triage takes 5 hours a week, and weekly planning and design meetings take 6 hours a week. Each engineer works 40 hours a week, so the team has 160 hours in total.",
+    "question": "Which automation should the team build first, and how should it measure toil?",
+    "options": [
+      "Automate the planning meetings first, because they consume 6 hours a week and are the largest non-engineering block; removing them frees more time than the rotation work would, so meetings count as the top toil target.",
+      "Automate the certificate rotation first: it is manual, repetitive, grows with every new region and uses 14 of the 19 toil hours, giving a toil share of 11.9 percent of 160 hours, below the 50 percent goal.",
+      "Automate ticket triage first, since it is the only interrupt-driven work and therefore the only true toil; the rotation is scheduled work the team plans for, so it counts as engineering.",
+      "Stop measuring locally and adopt the industry survey figure of about one third of time as the target, since averages across many teams are the most reliable guide to team health."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: planning meetings are administrative overhead, not toil, because they do not repeat a manual production task, so the misconception is that any hours away from engineering count as toil.",
+      "Correct: rotation is manual, repetitive and scales with the fleet, it is the largest toil item, and the total toil share of 19 out of 160 hours is 11.9 percent, well under the 50 percent goal.",
+      "Wrong: scheduled manual work that repeats and scales with the service is still toil, so the misconception is that only interrupts count as toil.",
+      "Wrong: a survey average hides per-team outliers and replaces the team's own measurement, so the misconception is that an industry figure can substitute for measuring your own toil."
+    ],
+    "explanation": "Toil is operational work that is manual, repetitive, automatable and tactical, has no enduring value, and grows with the size of the service. The growth test is the key one: work that scales linearly with the fleet is toil even when each instance is quick. Admin overhead such as meetings is not toil, because it does not repeat a manual production task. Measuring comes first, because averages across teams hide the outliers that matter for a given team.\n\nIn this scenario the team logged two weeks of time. Certificate rotation takes 14 hours a week, is done by hand, repeats for every new device region and grows with the fleet, so it is toil and the largest item. Ticket triage takes 5 hours a week and is also toil. The planning and design meetings take 6 hours a week, but they are administrative overhead, so they are excluded from the toil total. The toil total is 14 + 5 = 19 hours. Across four engineers at 40 hours each, the team has 160 hours, so the toil share is 19 / 160 = 11.9 percent.\n\nThat share is below the 50 percent goal, which leaves room for engineering work. The priority order follows the size of each toil item and whether it scales. Rotation is the largest, scales with regions and can be automated, so it comes first. Triage is smaller and comes after it. The meetings do not count and are not a candidate for automation.\n\nHow to confirm the measurement: record each task with its category, hours and whether it is repeat work, then total it per person as well as for the team. The first command below assumes a CSV with a header row, the task name in column 2 and hours in column 3.\n\nPrevention: review the toil share each quarter, and add a rule that any new manual production task of more than a few hours a week gets an automation ticket.",
+    "commands": [
+      "awk -F, 'NR>1 {hours[$2]+=$3} END {for (t in hours) print t, hours[t]}' toil-log.csv",
+      "sort -t, -k3 -nr toil-log.csv | head -n 5",
+      "gh issue list --label toil --state all --limit 100",
+      "openssl x509 -enddate -noout -in device-region-ca.pem"
+    ],
+    "tags": [
+      "toil",
+      "automation",
+      "measurement",
+      "prioritisation",
+      "sre-practice"
+    ],
+    "flow": {
+      "title": "Measure toil, then automate the biggest item",
+      "steps": [
+        {"t": "Two weeks of logged time, 4 engineers", "d": "The team records each operational task with its hours for two weeks.", "k": "check"},
+        {"t": "Rotation 14 hours a week, grows per region", "d": "Manual certificate rotation repeats for every new device region.", "k": "bad"},
+        {"t": "Meetings counted as toil by mistake", "d": "Planning and design meetings are admin overhead and are not toil.", "k": "bad"},
+        {"t": "Total toil 19 of 160 hours, 11.9 percent", "d": "Rotation and triage add to 19 hours; the team has 160 hours in total.", "k": "cmd"},
+        {"t": "Automate certificate rotation first", "d": "The largest, scaling toil item is automated before the smaller triage work.", "k": "cmd"},
+        {"t": "Toil share tracked quarterly vs 50 percent", "d": "The team reviews its toil share each quarter against the 50 percent goal.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "Google SRE - What is Toil in SRE: Understanding Its Impact", "url": "https://sre.google/sre-book/eliminating-toil/"}
+    ]
+  },
+  {
+    "id": "S29",
+    "cat": "sre",
+    "difficulty": "expert",
+    "company": "Yahoo-style",
+    "title": "Roll back first or fix forward during a bad release",
+    "scenario": "At 10:00 the mail-ranking service error ratio rises from 0.2 percent to 9 percent. The spike began 9 minutes after release 4.18 reached all regions, and that release changed a shared cache key. A root-cause analysis would take about 2 hours. The previous release 4.17 is still in the artifact store, the rollback procedure has been rehearsed in staging, 4.17 remains compatible with the cache state written by 4.18, and no irreversible migration ran during 4.18.",
+    "question": "What is the best first response?",
+    "options": [
+      "Ship a forward fix before rolling back, because a rollback would discard the cache-key work in 4.18 and count as a second change, so the fix path keeps the release history cleaner for the audit trail.",
+      "Roll back to 4.17 now, since the spike correlates with a release that is nine minutes old, and investigate the cache-key change afterwards, checking the rollback for side effects.",
+      "Wait for the root cause before acting, because mitigating without knowing the cause can hide evidence, and a rollback chosen in the dark might make the postmortem less accurate and leave the true bug in place.",
+      "Patch the ranking code by hand on each host with a copied build, because a hot patch avoids the deployment pipeline and is faster than either a rollback or a full forward release cycle through review."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: holding a known-bad release in place to keep the history tidy extends the outage, so the misconception is that a clean release record matters more than user impact.",
+      "Correct: a generic mitigation such as rolling back a recent release when the outage tracks it stops the damage without the root cause; once compatibility and the target revision are verified, the cause is found afterwards.",
+      "Wrong: the root cause is not required before mitigation, and waiting two hours keeps errors high, so the misconception is that mitigation must follow full diagnosis.",
+      "Wrong: manual hand patches bypass review and tests and can leave hosts on different builds, so the misconception is that a faster change is safer than a tested rollback."
+    ],
+    "explanation": "During a bad release the first question is how to stop the damage, not why it happened. Rolling back a recent release when an outage correlates with it is a generic mitigation: it is applied before the root cause is known, and it needs only a rough idea of where the cause lies, not the full root cause. Here the spike began nine minutes after release 4.18 reached all regions, and 4.18 changed a shared cache key. That correlation justifies the rollback.\n\nThe cost of waiting is measurable. At 9 percent errors against a 0.2 percent baseline, the error ratio is 45 times the baseline. Waiting about two hours for root-cause analysis means two hours at that rate. A rollback is blunt and can cause side effects, such as cache state that the older release reads differently, so the rollback has to be checked. Here the prerequisites are checked, not assumed: the rehearsed procedure exists, 4.17 remains compatible with the cache state written by 4.18, and no irreversible migration ran, so the rollback is expected to be safe. A prior canary does not bound the risk of rolling back; it only showed that 4.17 was safe earlier.\n\nSequence: verify compatibility, then confirm the target revision really contains 4.17 before any undo, roll back, watch the error ratio return to the 0.2 percent baseline, and only then investigate the cache-key change in a non-emergency setting. Prevention: build and test the rollback path before an incident, because responders in an emergency rarely have time to build it. The forward fix then goes through the normal canary, and the postmortem records why the rollback was chosen.\n\nHow to confirm: the error ratio should fall within minutes of the rollback completing. If it does not, the release was not the only cause, and the team moves on to the other hypotheses without treating the rollback as a failed fix.\n\nThis is an established practice rather than a universal rule: rollback first is the sensible default when a release correlates with an outage and the rollback path has been tested.",
+    "commands": [
+      "kubectl -n mail rollout history deploy/ranking",
+      "kubectl -n mail rollout history deploy/ranking --revision=41",
+      "kubectl -n mail rollout undo deploy/ranking --to-revision=41",
+      "kubectl -n mail rollout status deploy/ranking --timeout=180s",
+      "promtool query instant http://prometheus.internal:9090 'sum(rate(ranking_requests_total{code=~\"5..\"}[5m])) / sum(rate(ranking_requests_total[5m]))'"
+    ],
+    "tags": [
+      "rollback",
+      "fix-forward",
+      "bad-release",
+      "mitigation",
+      "deployment"
+    ],
+    "flow": {
+      "title": "Roll back the release, then find the cause",
+      "steps": [
+        {"t": "Error ratio 0.2 to 9 percent at 10:00", "d": "The mail-ranking error ratio jumps forty-five times above its baseline.", "k": "bad"},
+        {"t": "Spike starts 9 minutes after 4.18", "d": "The timing correlates with the release that reached all regions.", "k": "check"},
+        {"t": "Root cause estimated at two hours", "d": "Full analysis would leave users on the bad release for about two hours.", "k": "check"},
+        {"t": "Verify revision 41 is 4.17, roll back", "d": "Confirm the target revision contains 4.17 and compatibility holds, then undo.", "k": "cmd"},
+        {"t": "Error ratio returns to 0.2 percent", "d": "Watching the ratio confirms that the rollback stopped the damage.", "k": "ok"},
+        {"t": "Investigate cache-key change later", "d": "The root cause is found in a non-emergency setting and fixed through canary.", "k": "cmd"}
+      ]
+    },
+    "sources": [
+      {"title": "Google SRE - Root Cause Analysis for Probing Incident", "url": "https://sre.google/workbook/incident-response/"},
+      {"title": "Google SRE - Canary Release: Deployment Safety and Efficiency", "url": "https://sre.google/workbook/canarying-releases/"}
+    ]
+  },
+  {
+    "id": "S30",
+    "cat": "sre",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "SLOs for a nightly inventory pipeline",
+    "scenario": "A nightly job copies store inventory and price changes from the merchandising system into the store-facing price cache. The job has succeeded on 99.9 percent of nights, and its only SLO is run success. On Tuesday the job exited 0 but skipped one of eight partitions, so 12.5 percent of SKUs kept Monday's prices for 30 hours, and no alert fired. An authoritative expected snapshot lists the eight partitions, with each record's source version and content hash. The team now wants SLOs that describe the data stores actually read.",
+    "question": "Which SLO set would have caught this pipeline failure?",
+    "options": [
+      "Keep the job-success SLO at 99.9 percent, since a run that exits 0 means the pipeline is healthy, and add an alert on job runtime so that slow nights are investigated before stores open.",
+      "Replace the SLO with CPU and memory targets on the workers, because resource saturation is the leading cause of stale data and an alert on utilisation fires before any record is lost.",
+      "Set a 300 ms p99 request-latency SLO on the store price API, because stores only see the API and the nightly pipeline is an internal detail that does not need targets of its own.",
+      "Define a per-partition freshness SLI against source-change watermarks, and a completeness and record-level correctness SLI that reconciles each partition against an authoritative expected manifest, with alerts when any partition misses target."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: a zero exit code shows the process finished, not that every partition was processed, so the misconception is that job success equals data success.",
+      "Wrong: worker utilisation describes how busy the machines are, not how many records reached the cache, so the misconception is that resource metrics measure output correctness.",
+      "Wrong: store API latency can be excellent while the data behind it is a day old, so the misconception is that a user-facing target covers an offline pipeline.",
+      "Correct: per-partition freshness against the source cutoff flags the stale partition, manifest completeness flags a missing one, and record-level reconciliation fails a partition whose rows are mostly stale, so alerts fire even though the job exits 0."
+    ],
+    "explanation": "A pipeline is judged by its output, not by whether its process finished. A pipeline takes records as input, transforms them and writes them elsewhere, and a run that exits with status 0 only shows that the process ended. This incident is the textbook case: one of eight partitions was silently skipped, so 12.5 percent of SKUs kept Monday's prices for 30 hours while the job reported success. The SLO set was measuring the wrong thing.\n\nThe right SLIs describe the output. Freshness is measured per partition against source versions: a partition is fresh when its separately maintained validated watermark has reached the latest source version expected for that partition. The threshold must match the schedule, for example the feed fully validated within two hours of the scheduled source cutoff, rather than two hours after any single source change. Completeness is measured against an authoritative expected snapshot of partitions and records, so a missing partition counts against it. Correctness is measured at record level, comparing source version and content hash with that snapshot. Availability and latency are the common first SLIs for services, but they do not describe a nightly pipeline that can be perfectly available and still stale.\n\nA global maximum of timestamps is the trap: it reports the freshest row in the table, so one current partition hides seven stale or missing ones. Row-write time is also not source freshness. An unchanged, valid price may carry an old write timestamp and still be fresh, while stale content rewritten today gets a new timestamp and is still stale. So the checks compare source versions and content hashes, never write times. The schema is illustrative, and these table and column names are not a standard: source_snapshot(partition_id, record_id, source_version, content_hash) is the authoritative expected snapshot; price_current(partition_id, record_id, source_version, content_hash) is what stores read; and partition_watermark(partition_id, validated_through_version, validated_at) is maintained separately and advanced only after validation. Query 1 lists partitions whose watermark is missing or behind the latest expected source version. Query 2 full-outer-joins the snapshot to the current prices and reports missing, extra, version and content mismatches at record level. A partition with one new row and many stale rows has full count coverage but still fails query 2.\n\nThe first SLO need not be perfect. Start with freshness and coverage, measure them for a few weeks, and tighten the targets as the data shows what is achievable. Test the checks on fixtures before trusting them. Unchanged, verified records must pass. Seven current partitions with one missing partition must fail query 1. One new row among many stale rows must fail query 2. Stale content rewritten with a recent timestamp must fail query 2, because its source version or content hash differs from the snapshot. Alerts should fire on the SLO burning and on the reconciliation check failing, not on the job exit code.\n\nPrevention: make the job fail when coverage falls below target, not only when it crashes, and keep a per-partition row count in the run summary.",
+    "commands": [
+      "psql -d pricing -c \"with expected as (select partition_id, max(source_version) as latest_version from source_snapshot group by partition_id) select e.partition_id, e.latest_version, w.validated_through_version from expected e left join partition_watermark w on w.partition_id = e.partition_id where w.partition_id is null or w.validated_through_version < e.latest_version order by 1\"",
+      "psql -d pricing -c \"select coalesce(s.partition_id, c.partition_id) as partition_id, coalesce(s.record_id, c.record_id) as record_id, case when s.record_id is null then 'extra' when c.record_id is null then 'missing' when c.source_version <> s.source_version then 'version' when c.content_hash <> s.content_hash then 'content' end as mismatch from source_snapshot s full outer join price_current c on c.partition_id = s.partition_id and c.record_id = s.record_id where s.record_id is null or c.record_id is null or c.source_version <> s.source_version or c.content_hash <> s.content_hash order by 1, 2\"",
+      "kubectl -n pricing logs job/inventory-sync-2026-11-24 --tail=50",
+      "kubectl -n pricing get cronjob inventory-sync",
+      "promtool query instant http://prometheus.internal:9090 'time() - max by (partition) (partition_watermark_validated_at_seconds)'"
+    ],
+    "tags": [
+      "slo",
+      "data-pipeline",
+      "freshness",
+      "coverage",
+      "batch"
+    ],
+    "flow": {
+      "title": "Job exits 0 but output is stale",
+      "steps": [
+        {"t": "Job reports success every night", "d": "The only SLO tracks run success, and Tuesday's run exited 0.", "k": "check"},
+        {"t": "Partition 7 of 8 silently skipped", "d": "One partition of eight is never written, so 12.5 percent of SKUs are not updated.", "k": "bad"},
+        {"t": "Stores show Monday prices for 30 hours", "d": "Stale prices stay on the shelves for 30 hours with no alert.", "k": "bad"},
+        {"t": "Find partitions behind the snapshot", "d": "Query 1 lists partitions with no validated watermark or one behind the expected version.", "k": "cmd"},
+        {"t": "Record-level mismatch query runs", "d": "Query 2 reports missing, extra, version and content hash mismatches for each record.", "k": "cmd"},
+        {"t": "Stale partition caught in the window", "d": "The stale or missing partition fails query 1 or 2 by two hours after the scheduled cutoff.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "Google SRE - Continuous Improvement To Get Reliability", "url": "https://sre.google/workbook/implementing-slos/"}
+    ]
   }
 ]);

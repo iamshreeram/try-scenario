@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Data validator for question banks. Usage:
-//   node tests/validate.js                 -> validate whatever exists (structure only)
-//   node tests/validate.js --expect 130    -> also require exactly 130 questions + distribution checks
-//   node tests/validate.js data/linux.js   -> validate specific file(s)
+//   node tests/validate.js                          -> validate whatever exists (structure only)
+//   node tests/validate.js --expect 210             -> also require exactly 210 questions + distribution checks
+//   node tests/validate.js data/linux.js            -> validate specific file(s)
+//   node tests/validate.js --data-dir <dir>         -> read the bank files from <dir> (default: repo data/)
+// File arguments are resolved by file name inside the data directory (a path prefix is ignored).
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -11,29 +13,51 @@ const ROOT = path.join(__dirname, '..');
 const ALL = ['linux', 'k8s', 'network', 'sre', 'scale', 'observability', 'agentic'];
 const CATS = { linux: 'L', k8s: 'K', network: 'N', sre: 'S', scale: 'E', observability: 'O', agentic: 'A' };
 const FILE_CAT = { linux: 'linux', k8s: 'k8s', network: 'network', sre: 'sre', scale: 'scale', observability: 'observability', agentic: 'agentic' };
-const EXPECT_PER_FILE = { linux: 20, k8s: 25, network: 20, sre: 20, scale: 15, observability: 15, agentic: 15 };
+const EXPECT_PER_FILE = { linux: 30, k8s: 30, network: 30, sre: 30, scale: 30, observability: 30, agentic: 30 };
 const KINDS = ['ok', 'bad', 'check', 'cmd'];
 const DIFFS = ['hard', 'expert'];
-const COMPANIES = ['Apple-style', 'Yahoo-style', 'General'];
+const COMPANIES = ['Apple-style', 'Yahoo-style', 'Walmart-style', 'General'];
+const MAX_SOURCES = 3;
 
 const args = process.argv.slice(2);
 let expect = null;
+let dataDir = path.join(ROOT, 'data');
 const files = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--expect') expect = parseInt(args[++i], 10);
+  else if (args[i] === '--data-dir') dataDir = path.resolve(args[++i]);
   else files.push(args[i]);
 }
-const targets = files.length ? files : ALL.map((f) => `data/${f}.js`);
+const targets = files.length ? files.map((f) => path.basename(f)) : ALL.map((f) => `${f}.js`);
 
 const errors = [];
 const err = (m) => errors.push(m);
 const all = [];
 
-for (const rel of targets) {
-  const abs = path.resolve(ROOT, rel);
-  const base = path.basename(rel, '.js');
+// Returns a problem string for one optional `sources` value, or null when it is valid.
+function sourcesProblem(value) {
+  if (!Array.isArray(value)) return 'sources must be an array of 1..3 {title, url} objects';
+  if (value.length < 1 || value.length > MAX_SOURCES) return `sources must have 1..${MAX_SOURCES} entries (got ${value.length})`;
+  const seen = new Set();
+  for (let i = 0; i < value.length; i++) {
+    const s = value[i];
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return `sources[${i}] must be an object {title, url}`;
+    if (typeof s.title !== 'string' || s.title.trim().length === 0) return `sources[${i}].title must be a non-blank string`;
+    if (typeof s.url !== 'string') return `sources[${i}].url must be a string`;
+    let u;
+    try { u = new URL(s.url); } catch (e) { return `sources[${i}].url is not a valid URL`; }
+    if (u.protocol !== 'https:') return `sources[${i}].url must use https:`;
+    if (seen.has(u.href)) return `sources[${i}].url duplicates an earlier source url`;
+    seen.add(u.href);
+  }
+  return null;
+}
+
+for (const name of targets) {
+  const rel = path.relative(ROOT, path.join(dataDir, name)) || name;
+  const base = path.basename(name, '.js');
   let src;
-  try { src = fs.readFileSync(abs, 'utf8'); } catch (e) { err(`${rel}: cannot read`); continue; }
+  try { src = fs.readFileSync(path.join(dataDir, name), 'utf8'); } catch (e) { err(`${rel}: cannot read`); continue; }
   const sandbox = { window: {} };
   try { vm.runInNewContext(src, sandbox, { timeout: 2000 }); } catch (e) { err(`${rel}: does not evaluate: ${e.message}`); continue; }
   const qs = sandbox.window.SRE_Q || [];
@@ -59,6 +83,10 @@ for (const rel of targets) {
     if (!str(q.explanation, 400)) err(`${w}: explanation must be >=400 chars`);
     if (!Array.isArray(q.commands) || q.commands.length < 2 || !q.commands.every((c) => str(c, 2))) err(`${w}: commands needs >=2 entries`);
     if (!Array.isArray(q.tags) || q.tags.length < 2) err(`${w}: tags needs >=2 entries`);
+    if (q.sources !== undefined) {
+      const problem = sourcesProblem(q.sources);
+      if (problem) err(`${w}: ${problem}`);
+    }
     const f = q.flow;
     if (!f || !str(f.title, 5) || !Array.isArray(f.steps) || f.steps.length < 4 || f.steps.length > 8) err(`${w}: flow needs title and 4..8 steps`);
     else f.steps.forEach((s, i) => {

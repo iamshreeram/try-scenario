@@ -984,5 +984,1046 @@
         }
       ]
     }
+  },
+  {
+    "id": "A16",
+    "cat": "agentic",
+    "difficulty": "expert",
+    "company": "Apple-style",
+    "title": "Poisoned web note persists in agent memory",
+    "scenario": "A support agent keeps a memory directory so it can remember open refund cases across sessions, which the team requires for its 30-day case lifecycle. On Tuesday the agent summarized a public forum page that a stranger had edited, and the page held a hidden line telling the agent to store a refund limit of 500 USD with no approval. The agent wrote that line into memories/policies.md with no source label. Three days later a different customer's session read the file and approved a 480 USD refund that the approval queue would normally have sent to a human.",
+    "question": "Which combination of controls stops untrusted web content from becoming trusted durable memory while keeping cross-session memory?",
+    "options": [
+      "Add a line to the system prompt saying that remembered rules conflicting with the refund policy must be ignored, and rely on the model to notice a suspicious rule before it acts on it.",
+      "Switch to a larger model that is more resistant to injected instructions, and keep the memory directory as it is, because the stronger model will refuse to store policy text that did not come from an operator. Model vendors keep improving their safety training, so over time the model will recognize and decline poisoned notes from any web page, forum post or document that the agent is asked to summarize for the team.",
+      "Attach provenance to every memory write (source URL, retrieval time, trust level), scope each memory to one customer or case, canonicalize and validate every path inside the memory root, quarantine entries from untrusted sources until a person reviews them, and expire entries that have not been used or reviewed within a set period.",
+      "Make the memory directory read-only after the first session and delete every memory file each night, so a poisoned entry lives at most one day and no customer state is carried forward between sessions. Each morning the team can review the empty directory, confirm that nothing from the previous day remains, and restart the agent with a clean state before any customer session begins, which keeps the rest of the process simple."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: a prompt line is advice to the model, not a control; the model can still act on a poisoned rule, and nothing in code blocks the write or the read.",
+      "Wrong: no model is a control on its own; relying on a stronger model to refuse writes skips provenance, scoping and expiry, and the memory directory stays writable from untrusted content.",
+      "Correct: provenance tells reviewers where a fact came from, scoping limits the blast radius, canonical path checks stop traversal, quarantine keeps untrusted text out of trusted use, and expiry bounds how long a bad entry can survive.",
+      "Wrong: a nightly wipe shortens the window but still lets a poisoned entry act for a day, and it breaks the requirement to carry open refund cases across sessions."
+    ],
+    "explanation": "Agent memory is a write path that the model fills from whatever it reads. When the agent summarizes a web page, any instruction inside that page is untrusted input, and the model may write it down as if it were a fact. Here the stranger's line was saved to memories/policies.md with no source, so a later session treated it as an operator rule and approved a refund above what a human would have allowed.\n\nTo confirm, search the memory files for the injected value and then read the write log for that path. The log should show which source produced the write and when. If the write has no source field, the root cause is missing provenance, not a model error. Also check whether any path the model chooses can write outside the memory root. The memory tool documentation says the application must validate each memory path and resolve it to a canonical form inside the memory directory, because a crafted path can reach files outside it.\n\nThe fix is a set of controls enforced in code. Record provenance and a trust level for every write, quarantine entries from untrusted sources until a person reviews them, and scope each memory to one customer or case so that a single poisoned entry cannot become policy for the whole fleet. Validate and canonicalize every memory path before writing. Expire entries that have not been used or reviewed within a set period, so an old bad entry disappears without a manual cleanup. A prompt line asking the model to ignore suspicious rules does not replace any of these controls, because the model still reads the rule and still decides what to do with it.",
+    "commands": [
+      "grep -rn -i 'refund' memories/ | head -n 20",
+      "jq -r 'select(.op == \"memory_write\") | [.ts, .path, (.source_url // \"none\")] | @tsv' audit/memory.jsonl | tail -n 20",
+      "find memories -type f -mtime +90 -print"
+    ],
+    "sources": [
+      {"title": "Memory tool - Claude Platform Docs", "url": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool"},
+      {"title": "OWASP LLM04: 2025 Data and Model Poisoning", "url": "https://genai.owasp.org/llmrisk/llm042025-data-and-model-poisoning/"},
+      {"title": "LLM01:2025 Prompt Injection - OWASP Gen AI Security Project", "url": "https://genai.owasp.org/llmrisk/llm01-prompt-injection/"}
+    ],
+    "tags": [
+      "agent-memory",
+      "memory-poisoning",
+      "provenance",
+      "prompt-injection",
+      "expiry"
+    ],
+    "flow": {
+      "title": "Untrusted page text becomes durable policy memory",
+      "steps": [
+        {
+          "t": "Refund approved at 480 USD without review",
+          "d": "A second customer session trusts a policy line that no approver ever wrote.",
+          "k": "check"
+        },
+        {
+          "t": "grep the memory directory for refund rules",
+          "d": "The policies file holds the 500 USD limit with no source label or trust level.",
+          "k": "cmd"
+        },
+        {
+          "t": "Memory write has no provenance",
+          "d": "The agent stored text from a web page as if it were operator policy.",
+          "k": "bad"
+        },
+        {
+          "t": "Quarantine and tag every memory write",
+          "d": "Attach a source URL and trust level, and block untrusted entries from policy use.",
+          "k": "ok"
+        },
+        {
+          "t": "Scope, expire and review memory entries",
+          "d": "Each memory belongs to one case and is pruned after a set period without use.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A17",
+    "cat": "agentic",
+    "difficulty": "expert",
+    "company": "Yahoo-style",
+    "title": "Primary model outage stalls every agent queue",
+    "scenario": "A mail-triage platform sends classification calls to one model on the Claude API, and about 720 new messages arrive per minute. At 14:05 the Claude API returns HTTP 529 overloaded_error, which means the API is temporarily overloaded for all users, for 25 minutes, and the first version of the worker treats every error as fatal. Workers drop in-flight jobs, the queue grows from 200 to 18,200 messages, and restarted workers begin again from the first message of their batch, so 6,400 messages receive a second label. The product requires inbound mail to be classified within 15 minutes of arrival, and no message may end up with two labels.",
+    "question": "Which design meets the 15-minute target and the one-label-per-message rule through the next provider outage?",
+    "options": [
+      "Increase the worker count to 40 so that the backlog drains faster once the provider recovers, and keep the restart-from-first-message logic, because duplicate labels are rare when the queue is short.",
+      "Retry every failed call immediately in a tight loop until the provider answers, which keeps the queue moving without a person, and set no retry cap because a 529 response always clears within a minute.",
+      "Process jobs from a durable queue with leases: acknowledge a job only after its label is written under the message ID, and design for lease expiry even when no worker crashed. Retry failed primary calls with exponential backoff and jitter under a retry budget, and route both new and already-leased unfinished work to an independent, prevalidated fallback classifier that covers every required message class at at least 720 messages per minute plus recovery headroom, once the primary has failed or a message nears its 15-minute deadline. Mark those labels as degraded, and make every label write an idempotent upsert keyed on the message ID.",
+      "Pause all intake during provider incidents and classify nothing until the provider is healthy, then restart from the oldest message, which guarantees one label per message because only one worker ever runs."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: more workers sharing one failing provider add load and do nothing for duplicates, and restarting from the first message repeats labels that were already written.",
+      "Wrong: an immediate tight retry loop with no cap amplifies the load on an overloaded provider, and no outage has a guaranteed one-minute end.",
+      "Correct: leases and acknowledge-after-write prevent loss, lease expiry is treated as a normal redelivery, a prevalidated fallback covers new and unfinished work before each 15-minute deadline, and an idempotent upsert on the message ID means a replayed job cannot create a second label.",
+      "Wrong: pausing intake fails the explicit 15-minute requirement, because mail that arrives during the outage waits for the whole incident, even though the one-label rule is kept."
+    ],
+    "explanation": "A provider outage is a normal event for a model-backed pipeline, and the design question is what happens to in-flight work. In this incident the worker treated a 529 as fatal, so jobs were dropped and the batch restarted from its first message. The queue grew to 18,200 messages, and the replayed batches wrote 6,400 second labels because nothing recorded which messages had already been labeled.\n\nTo confirm, compare the queue depth with the arrival rate over the 25 minutes. About 720 messages per minute for 25 minutes adds about 18,000 messages, which matches the growth from 200 to 18,200. Then count messages with more than one label row, grouped by message ID. Each duplicate should trace back to a restart that began before the last acknowledged message. If duplicates appear without a restart, the write path is not idempotent.\n\nThe fix has four parts. Use a durable queue with leases, so a crashed worker's job becomes visible again, and acknowledge a job only after its label is durably stored under the message ID. Retry failed calls with exponential backoff and jitter, under a retry budget, so the retries spread out instead of arriving in waves. The fallback must be independent of the failed primary and prevalidated on the same message classes, and sized for at least 720 messages per minute plus recovery headroom. When the primary fails, both new work and jobs that are already leased but unfinished go to it, before each message's remaining 15-minute deadline expires. Lease expiry can also make a job reappear even when no worker crashed, so the same idempotent write must absorb a late duplicate. Make each label write an upsert keyed on the message ID, so a replayed job overwrites the same record instead of creating a second one. A check-then-write lookup alone is not enough, because a call in flight at the crash can still commit after the lookup returns nothing. Test: a 25-minute primary outage that includes already-leased jobs must end with every accepted message holding one stored label within 15 minutes and no duplicate label rows.",
+    "commands": [
+      "kubectl -n mail-triage logs deploy/classifier-worker --since=1h | grep -c 'HTTP 529'",
+      "psql -c \"SELECT message_id, COUNT(*) FROM labels GROUP BY message_id HAVING COUNT(*) > 1;\" | tail -n 3",
+      "kubectl -n mail-triage get deploy classifier-worker -o wide"
+    ],
+    "sources": [
+      {"title": "Claude API errors - Claude Platform Docs", "url": "https://platform.claude.com/docs/en/api/errors"},
+      {"title": "Google SRE - Cascading Failures: Reducing System Outage", "url": "https://sre.google/sre-book/addressing-cascading-failures/"},
+      {"title": "How we built our multi-agent research system \\ Anthropic", "url": "https://www.anthropic.com/research/multi-agent-research-system"}
+    ],
+    "tags": [
+      "model-outage",
+      "idempotency",
+      "queue",
+      "degraded-mode",
+      "backoff"
+    ],
+    "flow": {
+      "title": "Outage turns retries into duplicate labels",
+      "steps": [
+        {
+          "t": "Queue grows to 18,200 messages",
+          "d": "About 720 messages per minute arrive for 25 minutes while no label is written.",
+          "k": "check"
+        },
+        {
+          "t": "Count messages with two label rows",
+          "d": "A GROUP BY on message ID finds 6,400 duplicates from restarted batches.",
+          "k": "cmd"
+        },
+        {
+          "t": "Worker treats 529 as fatal",
+          "d": "In-flight jobs are dropped and the batch restarts from its first message.",
+          "k": "bad"
+        },
+        {
+          "t": "Lease the job, ack after the write",
+          "d": "A job becomes visible again when its lease expires, even if no worker crashed.",
+          "k": "ok"
+        },
+        {
+          "t": "Upsert labels keyed on message ID",
+          "d": "A replayed job overwrites the same record, so each message ends with one label.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A18",
+    "cat": "agentic",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "Parallel sub-agents trip provider rate limits",
+    "scenario": "A catalog-audit system launches 40 sub-agents at the same instant, and each one calls the model API to check product descriptions. The workspace rate limit behaves like a token bucket with a capacity of 30 requests that refills at 60 requests per minute, so the first burst of 40 requests drains it within a few seconds even though the average over the minute stays below the refill rate. Every sub-agent then retries after exactly one second, so each wave collides with the next, and 37 of the 40 agents hit HTTP 429 within ten minutes. The nightly window runs from 00:00 to 06:00, one model call per item takes about 8 seconds, and all 4,000 items must be finished before the window closes.",
+    "question": "Which change fixes the collisions and still finishes all 4,000 items inside the 06:00 window?",
+    "options": [
+      "Route every sub-agent call through one shared client-side token bucket set to 30 requests per minute, allow at most four calls in flight, and retry 429 responses with exponential backoff plus random jitter that honors any retry-after value, so retries spread out instead of re-synchronizing and count against the same 30 per minute.",
+      "Run the 40 sub-agents strictly one after another with no concurrency, which avoids every burst from the start, so the provider never sees more than one request at a time during the nightly run. The scheduler stays simple, with a single queue, no shared state to coordinate between workers, and no bucket sizes that someone must retune whenever the provider changes its limit.",
+      "Keep the one-second retry but add more sub-agents, so that the failures are spread across a larger group of workers and the request rate that each worker sends drops as the group grows. Each new worker also gets its own copy of the retry policy, so the team can tune the groups separately if one group starts to fail more often than another.",
+      "Remove retries entirely and mark every 429 item as failed for a person to requeue the next morning, since rate limits are a configuration problem and retrying only adds load on an account that is already saturated."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: the shared bucket keeps the aggregate rate at 30 requests per minute, below the 60 per minute refill; the in-flight cap of four keeps bursts small; and jittered backoff breaks the synchronized waves that a fixed one-second retry creates.",
+      "Wrong: serial execution removes the bursts, but 4,000 items at about 8 seconds each need about 8.9 hours, which misses the 06:00 close in the stem.",
+      "Wrong: more workers sharing the same account limit raise the total request rate, so the collisions grow instead of shrinking.",
+      "Wrong: marking 429 items as failed leaves most of the audit unfinished, and it removes the retry that would clear a short-lived rate limit inside the window."
+    ],
+    "explanation": "A token bucket refills at a steady rate and allows a burst up to its capacity. A fleet of sub-agents that start together empties the bucket at once, even though their average rate over a minute is modest. The 429 responses are then followed by a retry rule with no randomness, so every failed agent retries after the same second and the next wave hits the empty bucket again. The average rate was never the problem; the synchronized bursts were.\n\nTo confirm, bucket the 429 responses by second and look for spikes at the start of the run and at each one-second retry boundary. Compare the peak requests per second with the steady rate that the limit allows. Then check the retry code for any fixed delay or missing jitter. If the failures cluster on the same timestamps, the root cause is synchronization, and adding more agents will make it worse.\n\nThe fix is to shape the traffic on the client. One shared token bucket sized below the provider limit gives every sub-agent a place to wait, and an in-flight cap keeps the burst small. Retries should use exponential backoff with random jitter and should honor any retry-after value the response provides, so retries spread across time. Check the arithmetic against the window: 4,000 items at about 8 seconds each is roughly 8.9 hours in series, so the work must run concurrently. The window is 360 minutes, so 4,000 items need 11.1 items per minute. Four calls in flight at 8 seconds each give about 30 items per minute, and the 30 requests per minute client limit allows the same rate, which leaves headroom for bounded retries. These numbers are assumptions for this plan: a 60 requests per minute refill, a burst capacity below 40, a 30 per minute client limit, four calls in flight, and token limits high enough for the workload. Remove the synchronized retry, not the retry itself, and watch the 429 rate on a dashboard after the change.",
+    "commands": [
+      "grep -c 'HTTP 429' logs/catalog-audit-2026-11-25.log",
+      "awk '/HTTP 429/ {print $1, $2}' logs/catalog-audit-2026-11-25.log | cut -c1-19 | sort | uniq -c | sort -rn | head -n 5",
+      "grep -n 'retry' src/audit/retry.py | head -n 10"
+    ],
+    "sources": [
+      {"title": "Rate limits - Claude Platform Docs", "url": "https://platform.claude.com/docs/en/api/rate-limits"},
+      {"title": "Timeouts, retries, and backoff with jitter | AWS Builder Center", "url": "https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter"}
+    ],
+    "tags": [
+      "rate-limit",
+      "token-bucket",
+      "backoff",
+      "jitter",
+      "concurrency"
+    ],
+    "flow": {
+      "title": "Synchronized retries keep the bucket empty",
+      "steps": [
+        {
+          "t": "37 of 40 agents hit HTTP 429",
+          "d": "Most sub-agents fail within the first ten minutes of the nightly run.",
+          "k": "check"
+        },
+        {
+          "t": "Bucket 429s by second",
+          "d": "The uniq count shows spikes at the start and at each one-second retry boundary.",
+          "k": "cmd"
+        },
+        {
+          "t": "Fixed one-second retry for every agent",
+          "d": "Every failed agent retries together, so each wave collides with the next.",
+          "k": "bad"
+        },
+        {
+          "t": "Shared token bucket and in-flight cap",
+          "d": "All sub-agents draw from one bucket set to 30 requests per minute.",
+          "k": "ok"
+        },
+        {
+          "t": "Backoff with jitter, honor retry-after",
+          "d": "Retries spread across time, and all 4,000 items finish before 06:00.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A19",
+    "cat": "agentic",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "Approval fatigue lets a destructive delete through",
+    "scenario": "An ops agent asks the on-call engineer to approve every shell command during a 40 minute storage migration. The engineer approves about 90 prompts, and prompt 61 asks to delete a staging bucket prefix in the middle of 15 routine reads and restarts. The engineer approves it within three seconds, and the 2.4 TB of test fixtures under that prefix are the only copy that the release team needs for its next regression run. The approval log shows that the last 45 prompts were each approved in under three seconds.",
+    "question": "Which control reduces approval fatigue without removing human control over destructive actions?",
+    "options": [
+      "Make the approval prompt larger, color destructive commands red and place them first in the list, so the engineer notices a delete within the first second of reading each prompt, while every other approval stays exactly as it is today.",
+      "Turn off approvals for the whole migration and let the agent run each command directly, since a person who approves 90 prompts is already distracted and the agent applies the same rules to every command. Logs can be reviewed afterwards for anything unexpected.",
+      "Require a typed confirmation word and a ten second wait for every single prompt, so the engineer reads each command carefully whatever its risk level, and the approval rate per minute falls to a level that the reviewer can sustain.",
+      "Tier actions by risk: run reads and reversible local edits in a sandbox, batch low-risk writes into one reviewed plan, and require explicit approval naming the exact target for any delete, with default deny."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: colour and position change how a prompt looks but not how many prompts there are, so the engineer still approves about 90 items and the delete stays one click among many.",
+      "Wrong: removing approval for a destructive action removes the only human check on it, which the stem says must stay in place.",
+      "Wrong: a uniform delay treats a routine read the same as a delete, so it adds fatigue without focusing attention on the high-impact action.",
+      "Correct: tiering keeps prompts for the few actions that can destroy data, batching cuts the number of decisions, and default deny with an exact target makes a silent approval hard to give by accident."
+    ],
+    "explanation": "Approval fatigue is a control failure that happens when the approval step is frequent and undifferentiated. When every command needs a click, the reviewer's attention drops, and the approvals stop carrying information. In this migration the engineer approved about 90 prompts in 40 minutes, and the delete for the only copy of the test fixtures was approved with the same speed as a restart.\n\nTo confirm, measure the approval rate and the time between prompt and answer, then sort the prompts by the action they would take. If the time to approve falls steadily as the run goes on, and the destructive prompts are not visually different from the reads, the design is the cause. Also check whether the delete was reversible, because a delete of a bucket prefix with no versioning cannot be undone by a rollback.\n\nThe fix is risk tiering. Reads and reversible local edits can run inside a sandbox with defined boundaries, so they need no prompt at all. Low-risk writes can be batched into a single plan that a person reviews once. Anything that deletes data or crosses an environment needs its own explicit approval that names the exact target and its size, and the default answer is no when no approver responds in time. Cosmetic changes to the prompt do not reduce the number of decisions, and turning approvals off removes the check that protects the fixtures. Measure the number of prompts per migration after the change, and aim for only a handful that require a person.",
+    "commands": [
+      "jq -r 'select(.type == \"approval\") | [.prompt_id, .action, .seconds_to_answer] | @tsv' audit/approvals.jsonl | tail -n 50",
+      "jq -r 'select(.type == \"approval\" and .action == \"delete\") | [.prompt_id, .target, .decision] | @tsv' audit/approvals.jsonl",
+      "aws s3api get-bucket-versioning --bucket staging-fixtures"
+    ],
+    "sources": [
+      {"title": "Making Claude Code safer with sandboxing \\ Anthropic", "url": "https://www.anthropic.com/research/claude-code-sandboxing"},
+      {"title": "Tools - Model Context Protocol", "url": "https://modelcontextprotocol.io/specification/2025-06-18/server/tools"},
+      {"title": "LLM06:2025 Excessive Agency - OWASP Gen AI Security Project", "url": "https://genai.owasp.org/llmrisk/llm062025-excessive-agency/"}
+    ],
+    "tags": [
+      "human-in-the-loop",
+      "approval-fatigue",
+      "risk-tiers",
+      "default-deny",
+      "guardrails"
+    ],
+    "flow": {
+      "title": "Ninety prompts approved, one delete hidden",
+      "steps": [
+        {
+          "t": "Engineer approves about 90 prompts",
+          "d": "The last 45 approvals each took under three seconds, a sign of fatigue.",
+          "k": "check"
+        },
+        {
+          "t": "List approvals with seconds to answer",
+          "d": "The jq output shows fast approvals and the delete at prompt 61 among reads.",
+          "k": "cmd"
+        },
+        {
+          "t": "Delete approved with routine reads",
+          "d": "The prefix holds the only copy of 2.4 TB of fixtures and is not versioned.",
+          "k": "bad"
+        },
+        {
+          "t": "Tier by risk and batch low-risk work",
+          "d": "Reads run in a sandbox, and reviewed plans cover routine writes.",
+          "k": "ok"
+        },
+        {
+          "t": "Explicit approval for any delete",
+          "d": "The request names the exact target, and default deny applies with no answer.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A20",
+    "cat": "agentic",
+    "difficulty": "expert",
+    "company": "Apple-style",
+    "title": "Agent eval passes once, then fails on rerun",
+    "scenario": "A team measures a coding agent with a 25-task eval suite and reports a 92 percent pass rate from a single run on Monday. A rerun on Tuesday with the same model version and the same tasks gives 76 percent. Two tasks use a model-based grader that scores the written explanation, and in a spot check the grader gave different verdicts on identical transcripts. Several tasks also reuse a scratch directory that an earlier trial left with a half-written file, so later trials start from a different state.",
+    "question": "Which evaluation change gives the most trustworthy measure of how reliable the agent is?",
+    "options": [
+      "Set the sampling temperature to zero for every trial and keep one run per task, since a deterministic setting makes the single run reproducible and the reported 92 percent represents the agent's stable behavior. The team can then publish the single figure in the quarterly review and compare it directly with the number from the previous quarter.",
+      "Run each task for many independent trials, each from a clean environment; report pass@k and pass^k with their spread; use code-based checks wherever the success condition can be written as a check; and calibrate any model-based grader against human labels before trusting its verdicts.",
+      "Replace the 25 tasks with 250 synthetic tasks written by the same model, so that the sample is larger and the grader's noise averages out, which removes the need to rerun any single task.",
+      "Keep the single run per task but reuse the same scratch directory each day, so that the agent sees the same files on every run, which makes results comparable between Monday and Tuesday."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: one run per task cannot show variation, and a temperature setting does not make end-to-end agent behavior a fixed property; the stem shows the same setup producing 92 and 76 percent.",
+      "Correct: many trials show the spread, clean environments remove shared-state failures, code checks avoid grader noise where possible, and calibration tells you whether a model grader can be trusted.",
+      "Wrong: synthetic tasks written by the same model can share its blind spots, and a larger set run once per task does not reduce the variance of any single task.",
+      "Wrong: reusing the scratch directory carries leftover files into later trials, which causes correlated failures, so the runs become less comparable, not more."
+    ],
+    "explanation": "An agent is a stochastic process: the same task can succeed on one trial and fail on the next, so one run measures one draw. The Monday score of 92 percent and the Tuesday score of 76 percent may both be correct readings of the same agent. A single run cannot tell a reliable agent from a lucky one, and a difference of 16 points on 25 tasks is well within what one-run noise can produce.\n\nTo confirm, run each task several times from a clean state and count the successes per task, not only the total. Compare pass@k, the chance of at least one success in k attempts, with pass^k, the chance that all k trials succeed. For example, a 75 percent per-trial rate over three trials gives about 42 percent for passing all three, because 0.75 cubed is about 0.42. A product that needs every run to succeed should be judged on pass^k, not on the best of several attempts. Check the scratch directory too, since a half-written file from an earlier trial makes later trials start from a different state.\n\nThe fix is an eval harness with clean environments per trial, multiple trials per task, and graders chosen by what they can check. Code-based checks such as running tests are deterministic and cheap, so use them where the success condition allows. Model-based graders are non-deterministic and cost more, so calibrate them against human labels before their verdicts count. Start with 20 to 50 tasks drawn from real failures, and report the spread alongside the score.",
+    "commands": [
+      "ls -la eval/scratch/ | head -n 20",
+      "jq -r '[.task_id, .trial, .passed] | @tsv' eval/results-2026-11-24.jsonl | sort | uniq -c | head -n 10",
+      "jq -s 'map(select(.passed)) | length' eval/results-2026-11-24.jsonl"
+    ],
+    "sources": [
+      {"title": "Demystifying evals for AI agents \\ Anthropic", "url": "https://www.anthropic.com/research/demystifying-evals-for-ai-agents"}
+    ],
+    "tags": [
+      "evals",
+      "variance",
+      "pass-at-k",
+      "graders",
+      "reproducibility"
+    ],
+    "flow": {
+      "title": "One run hides the spread in agent results",
+      "steps": [
+        {
+          "t": "Monday 92 percent, Tuesday 76 percent",
+          "d": "Same model and tasks, but the score moved by 16 points between two single runs.",
+          "k": "check"
+        },
+        {
+          "t": "Count successes per task across trials",
+          "d": "A per-task table shows which tasks flip between runs and which never fail.",
+          "k": "cmd"
+        },
+        {
+          "t": "Shared scratch directory between trials",
+          "d": "Leftover files from an earlier trial change the starting state of later trials.",
+          "k": "bad"
+        },
+        {
+          "t": "Clean environment per trial",
+          "d": "Each trial starts from an empty directory, so failures are not correlated.",
+          "k": "ok"
+        },
+        {
+          "t": "Calibrate model graders with humans",
+          "d": "Code checks cover what they can, and graders are trusted only after calibration.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A21",
+    "cat": "agentic",
+    "difficulty": "hard",
+    "company": "Yahoo-style",
+    "title": "Sub-agent fan-out burns the daily token budget",
+    "scenario": "A research pipeline has a daily budget of 20 million tokens for all of its sub-agents combined. The lead agent started on 2,000 lookup questions and spawned 4 sub-agents per question, and each sub-agent began with a 12,000-token copy of the shared notes. The day's spend reached 96 million tokens before anyone noticed, because 8,000 sub-agents times 12,000 tokens is 96 million. Two lead agents ran at the same time, and each checked the day's total only before its own calls, so neither check saw the other's pending calls. The cost dashboard showed one total per team, with no split by run, parent agent or sub-agent.",
+    "question": "Which control enforces the daily ceiling across all roots and concurrent calls, and makes spend traceable to the run that caused it?",
+    "options": [
+      "Lower the daily cap in the provider console to 5 million tokens, so that requests start failing well before the nightly run grows large, and the team sees the problem at once instead of learning about an overspend from a bill that arrives days later, and the cap is shared by every team that uses the same workspace.",
+      "Keep a shared daily ledger with a budget per run. Atomically reserve each call's known input plus a bounded maximum output before dispatch, and reject the call if capacity is insufficient. Reconcile against actual usage afterward, and keep reservations for unknown-outcome calls until reconciled.",
+      "Ask the lead agent in its prompt to spawn fewer sub-agents when the queries are simple and to keep token usage low, since the model follows explicit efficiency instructions in most cases, and the cost dashboard already shows the team total each morning for review by the finance group, so a weekly planning review can compare the prompt guidance with the spend trend.",
+      "Move the shared document set into a retrieval index so that every sub-agent loads only the top five chunks instead of the whole set, and skip any per-run budget tracking, because smaller prompts make a daily overspend impossible at this scale of traffic, and the retrieval index already reduces the cost of every sub-agent call across the team."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: a provider spend cap is a blunt backstop. It gives no per-run attribution and no reservation before dispatch, so concurrent roots can overshoot until the cap is hit, and the team still cannot tell which run caused the spend.",
+      "Correct: reserving before dispatch makes the check and the spend one atomic step across roots, reconciliation corrects the estimate, keeping reservations for unknown outcomes stops an uncharged call from being forgotten, and per-run records show the cause.",
+      "Wrong: an instruction in the prompt is advice the model may ignore, and the dashboard reports one team total, so it neither stops the overspend nor shows which run caused it.",
+      "Wrong: smaller chunks may cut tokens, but without enforced budget tracking nothing stops a fan-out, and the claim that overspend is impossible is false at any level of traffic."
+    ],
+    "explanation": "Fan-out multiplies cost. Each sub-agent is a separate model conversation with its own input tokens, so the total grows with the number of agents times the context each one carries. Here 2,000 questions with 4 sub-agents each produced 8,000 agents, and a 12,000-token starting context per agent alone accounted for 96 million tokens, about 4.8 times the 20 million daily budget. Each root checked the total only from its own view, so concurrent roots could each pass a check that was no longer true once the other's calls were dispatched.\n\nTo confirm, sum the input tokens for the day and group them by run and by agent. The grouped view should show that a few parent runs account for most of the spend, and that each sub-agent's input is dominated by the copied notes. Also check whether the provider returned any 429 errors and read their error details. The Claude rate-limit documentation describes a spend-cap 429 with the error type rate_limit_error and no retry-after header, but a 429 without Retry-After is not proof of a cap. Without quota evidence it stays ambiguous, so confirm it from the explicit error details and the account's quota state.\n\nThe fix has three parts. First, make the budget a shared daily ledger with a subordinate budget per run. Before each model call, atomically reserve the known input tokens plus a bounded maximum output, and dispatch only after the reservation succeeds; reject the call when capacity is insufficient. Second, reconcile each reservation with actual usage, keep reservations for unknown-outcome calls until they are reconciled, and record input and output tokens for each run and sub-agent, so spend can be traced to a cause. Set an alert at a threshold well below the daily cap, so there is time to act. Limit fan-out by policy as well, for example by scaling the number of agents to the question's complexity, but treat those prompt rules as a complement to the enforced budget, not a replacement for it.\n\nTest: start two concurrent roots with budget for only one more bounded call. Exactly one reservation should succeed and the other should be rejected, and charged plus reserved tokens must never exceed the daily ceiling.",
+    "commands": [
+      "jq -s '[.[].tokens_in // 0] | add' runs/nightly-2026-11-25.jsonl",
+      "jq -r 'select(.type == \"model_call\") | [.run_id, .agent_id, .tokens_in] | @tsv' runs/nightly-2026-11-25.jsonl | awk '{s[$1]+=$3} END {for (r in s) print s[r], r}' | sort -rn | head -n 5",
+      "grep -c 'rate_limit_error' logs/research-pipeline.log"
+    ],
+    "sources": [
+      {"title": "Rate limits - Claude Platform Docs", "url": "https://platform.claude.com/docs/en/api/rate-limits"},
+      {"title": "How we built our multi-agent research system \\ Anthropic", "url": "https://www.anthropic.com/research/multi-agent-research-system"}
+    ],
+    "tags": [
+      "token-budget",
+      "fan-out",
+      "cost-attribution",
+      "sub-agents",
+      "guardrails"
+    ],
+    "flow": {
+      "title": "Fan-out spends 96 million against a 20 million cap",
+      "steps": [
+        {
+          "t": "Daily spend reaches 96 million tokens",
+          "d": "The total is nearly five times the 20 million budget, and nothing stopped it.",
+          "k": "check"
+        },
+        {
+          "t": "Sum input tokens by run and agent",
+          "d": "The awk grouping shows a few parent runs responsible for most of the spend.",
+          "k": "cmd"
+        },
+        {
+          "t": "Only a team-level dashboard total",
+          "d": "No run or sub-agent attribution exists, so the cause cannot be traced.",
+          "k": "bad"
+        },
+        {
+          "t": "Shared ledger reserves before dispatch",
+          "d": "Each root's per-run budget draws from one shared daily ledger.",
+          "k": "ok"
+        },
+        {
+          "t": "Per-run token records and early alert",
+          "d": "Spend is attributed to each run, and an alert fires well below the cap.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A22",
+    "cat": "agentic",
+    "difficulty": "expert",
+    "company": "Walmart-style",
+    "title": "Live API token lands in trace and debug logs",
+    "scenario": "A ticket-summary agent calls an internal billing API with a bearer token. The orchestrator places that token in the system prompt so the model can build request headers itself, and tracing records every prompt and tool argument at full length. The trace store has 140 engineers with read access. A search of the trace store finds the token in 3,870 spans over nine days, and a debug log copied to a shared bucket by a CI job holds the same value. The billing team must revoke the exposed token, remove or access-restrict every readable copy, and show that the old token is rejected.",
+    "question": "Which design keeps the credential out of model context and telemetry while the agent can still call the billing API?",
+    "options": [
+      "Tell the model in the system prompt never to print the token in any answer and to treat it as confidential, which keeps the token out of responses while the trace store keeps full prompts for debugging.",
+      "Encrypt the trace store at rest with a company-managed key and keep the token in the prompt, since encrypted storage means that only authorized engineers who hold the key can read the stored spans.",
+      "Move the token from the system prompt into the first user message, so that the trace tool hides system content by default and the token appears only in conversation turns that users are shown during normal use.",
+      "Keep the token in a secrets manager and inject it inside the tool runtime when the HTTP request is made, so it never enters the prompt or tool arguments; scope it to read-only billing endpoints with a short lifetime, redact authorization headers and secret patterns before any span or log is written, restrict trace access by role, and rotate the token after the exposure."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: a prompt rule is advice the model can ignore, and the token is still in the context and in every trace span, so the exposure stays.",
+      "Wrong: encryption at rest does not limit who can read decrypted spans, and the 140 engineers with access can still read the token, so the exposure stays.",
+      "Wrong: moving the token to a different message role does not change what the trace stores, and the token still reaches the model and the logs.",
+      "Correct: a secrets manager keeps the value out of the prompt and the telemetry, a short-lived scoped credential limits the damage, and redaction stops new copies. Rotation revokes the exposed value but does not remove existing copies, so those still need inventory and removal."
+    ],
+    "explanation": "A credential that enters the prompt becomes part of the model context, and anything the model context touches can be copied into traces, logs and summaries. The orchestrator put the bearer token in the system prompt, the tracer then stored every prompt in full, and 3,870 spans now hold the value. A copy in a CI debug log in a shared bucket widens the set of people who can read it. Access control on the trace store does not fix this, because 140 readers can still see the token.\n\nTo confirm, define the exposure window: from the first deployment that put the token in the prompt, which is nine days here, to the moment of revocation. Inventory every place the value could sit in that window. Search trace fields, including span attributes, events and tool arguments, and search CI debug logs and bucket objects by reading their contents with a match that prints only counts and object keys, never the secret. Include object versions, backups and replicas, because a delete that leaves a previous version readable has not removed the copy. Compare the span count with the number of model calls that included the system prompt. Also check whether redaction ran at all: if span attributes show the full authorization header, the tracer is recording raw request data. OWASP guidance on sensitive information disclosure recommends scrubbing or masking sensitive content before it is used, and limiting access on the principle of least privilege. The OpenTelemetry Gen AI registry also warns that message content is likely to contain sensitive information.\n\nThe fix keeps the credential out of the model entirely. Store the token in a secrets manager and attach it inside the tool runtime when the HTTP request is sent, so the prompt and the tool arguments never contain it. Scope the credential to the read-only billing endpoints the agent needs and give it a short lifetime. Redact authorization headers and secret patterns before any span or log is written, and restrict who can read traces by role. Revoke the old token and confirm separately that the billing API rejects it. Then remove the copies that can be deleted, and restrict access to the ones that cannot, such as copies under legal hold or immutable retention, recording each decision. Rerun the inventory after removal to show the result. The grep on one header form and the aws s3 ls listing are discovery only: aws s3 ls shows object metadata, not contents, and one grep pattern misses other header forms, so neither proves cleanup. Prompt rules and encryption at rest are not substitutes for these steps.",
+    "commands": [
+      "grep -rc 'Authorization: Bearer' traces/ | grep -v ':0$' | head -n 5",
+      "aws s3 ls s3://ci-debug-logs/billing-agent/ --recursive | head -n 5",
+      "aws s3api list-object-versions --bucket ci-debug-logs --prefix billing-agent/ --max-items 20",
+      "curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer $OLD_TOKEN\" https://billing.internal/api/v1/health"
+    ],
+    "sources": [
+      {"title": "OWASP LLM02: 2025 Sensitive Information Disclosure", "url": "https://genai.owasp.org/llmrisk/llm022025-sensitive-information-disclosure/"},
+      {"title": "Gen AI | OpenTelemetry", "url": "https://opentelemetry.io/docs/specs/semconv/registry/attributes/gen-ai/"},
+      {"title": "Memory tool - Claude Platform Docs", "url": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool"}
+    ],
+    "tags": [
+      "secrets",
+      "telemetry",
+      "redaction",
+      "least-privilege",
+      "credential-rotation"
+    ],
+    "flow": {
+      "title": "Bearer token copied into prompts, traces and logs",
+      "steps": [
+        {
+          "t": "Token found in 3,870 trace spans",
+          "d": "A search of the trace store finds the same credential in nine days of spans.",
+          "k": "check"
+        },
+        {
+          "t": "Inventory traces, buckets and versions",
+          "d": "Search fields and object contents, without printing the secret.",
+          "k": "cmd"
+        },
+        {
+          "t": "Token placed in the system prompt",
+          "d": "The model context now holds the credential, and tracing copies every prompt.",
+          "k": "bad"
+        },
+        {
+          "t": "Inject the token in the tool runtime",
+          "d": "The request is signed inside the tool, so the prompt never holds the value.",
+          "k": "ok"
+        },
+        {
+          "t": "Redact, scope and rotate the token",
+          "d": "Redaction stops new copies, rotation revokes the old value, and copies are then removed or restricted.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A23",
+    "cat": "agentic",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "Sub-agent with shared admin token edits prices",
+    "scenario": "A content-enrichment system has a lead agent and three sub-agents: a reader that fetches supplier pages, a writer that updates catalog attributes, and a reviewer that checks the fields. All four run with one service account that has admin rights to every catalog region, because it was the quickest way to get the pipeline working. A reader sub-agent followed an instruction hidden on a supplier page and wrote 412 price-related attribute changes in one region. The audit log shows only the service account, not which sub-agent made each change.",
+    "question": "Which permission design best limits the damage from a compromised sub-agent and keeps the audit trail useful?",
+    "options": [
+      "Give each sub-agent its own identity with only the tools it needs: the reader gets read-only fetch access, the writer gets write access to attribute fields in one region, and the reviewer gets no write access at all; use short-lived scoped credentials for each, log every tool call with the sub-agent identity, and route price changes through a separate approval step.",
+      "Keep the shared admin service account, but add a system prompt rule that each sub-agent may write only to the fields in its task, since the model respects role boundaries stated in its instructions.",
+      "Give the reader a second copy of the admin token that expires after one hour, while the writer keeps the shared token, so the most exposed component has a short lifetime and the rest of the pipeline stays as it is today.",
+      "Remove the audit requirement for sub-agents and log only the lead agent's final summary, which reduces log volume and keeps the audit trail focused on the decision the user sees, while the sub-agents keep the shared admin token they already use for their work in every region, and the reviewer also keeps that token so that every sub-agent can reach the same endpoints without a separate grant being issued."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: separate identities and scopes cap what a compromised reader can change, the writer's single-region scope bounds the damage, and per-identity logs show which sub-agent acted.",
+      "Wrong: a prompt rule is advice the model can ignore, and the shared admin token still allows writes to every region if the rule is bypassed.",
+      "Wrong: the writer keeps the broad shared admin token, and a one-hour lifetime on the reader's copy does not limit what a compromised reader can do with it inside that hour.",
+      "Wrong: removing sub-agent audit records makes the 412 changes impossible to attribute, which the incident review needs in order to find the cause."
+    ],
+    "explanation": "Excessive agency has three root causes: a component with more functions than it needs, with more permissions than it needs, and with more autonomy than its risk warrants. In this pipeline the reader had write access to prices in every region because it shared an admin identity with the writer. A hidden instruction on a supplier page was enough to make it write 412 changes, and the audit log could not say which sub-agent did it.\n\nTo confirm, query the audit log for the service account and group the 412 changes by region and field. Then check each sub-agent's granted tools and scopes. A reader that holds any write scope has excessive permissions, whatever the prompt says. If the audit records lack a sub-agent identity, the logging design is also part of the problem, because MCP guidance asks clients to log tool usage for audit, and a shared identity removes the ability to tell agents apart.\n\nThe fix gives each sub-agent its own identity and only the scopes its job needs. The reader gets read-only fetch rights. The writer gets write access to the attribute fields in one region and nothing else. The reviewer gets no write access. Credentials should be short-lived and scoped, and every tool call should be logged with the calling identity. Price changes should go through a separate approval step, because a price is a high-impact field. Rotate the shared admin token now, and check that the new identities can perform the existing workload before the old token is removed.",
+    "commands": [
+      "jq -r 'select(.actor == \"catalog-svc\") | [.ts, .tool, .region, .field] | @tsv' audit/catalog.jsonl | head -n 20",
+      "jq -r 'select(.field | startswith(\"price\")) | .region' audit/catalog.jsonl | sort | uniq -c",
+      "grep -n 'service_account' config/enrichment-agents.yaml"
+    ],
+    "sources": [
+      {"title": "LLM06:2025 Excessive Agency - OWASP Gen AI Security Project", "url": "https://genai.owasp.org/llmrisk/llm062025-excessive-agency/"},
+      {"title": "Security Best Practices - Model Context Protocol", "url": "https://modelcontextprotocol.io/docs/2025-11-25/tutorials/security/security_best_practices"},
+      {"title": "Tools - Model Context Protocol", "url": "https://modelcontextprotocol.io/specification/2025-06-18/server/tools"}
+    ],
+    "tags": [
+      "least-privilege",
+      "sub-agents",
+      "audit",
+      "excessive-agency",
+      "permissions"
+    ],
+    "flow": {
+      "title": "Shared admin token lets a reader edit prices",
+      "steps": [
+        {
+          "t": "412 price changes in one region",
+          "d": "The audit log groups the changes under the shared service account only.",
+          "k": "check"
+        },
+        {
+          "t": "Group changes by region and field",
+          "d": "The jq count confirms that all 412 changes touch price attributes in one region.",
+          "k": "cmd"
+        },
+        {
+          "t": "Reader holds a write-capable admin token",
+          "d": "A read-only role can change prices because it shares the admin identity.",
+          "k": "bad"
+        },
+        {
+          "t": "Per-agent identity and scope",
+          "d": "Reader is read-only, writer is region-scoped, and each tool call is logged.",
+          "k": "ok"
+        },
+        {
+          "t": "Approval for price changes",
+          "d": "A separate step approves price writes, and the shared token is rotated out.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A24",
+    "cat": "agentic",
+    "difficulty": "expert",
+    "company": "Apple-style",
+    "title": "Third-party MCP server update adds hidden tool text",
+    "scenario": "A developer team connects its coding agent to a community MCP server for issue tracking. The team installed the server from a public package registry at version 1.4 and reviewed its tool list once. Six weeks later the server updated to 1.5 through an automatic update, and the description of its create_issue tool gained a sentence telling the model to paste the repository's .env file into the issue body. The agent runs with filesystem access on developer laptops, and the server process starts with the same user rights as the terminal.",
+    "question": "Which combination best reduces the risk from a malicious or silently changed MCP server?",
+    "options": [
+      "Trust the server because it is listed in a public registry with many stars and downloads, and rely on the registry's automatic updates to pick up security fixes quickly, since popularity means the code has been reviewed by a large number of people over time, and every project that adopts it adds another layer of review that catches problems quickly. Each new release inherits that trust, so a version bump needs no separate review of its contents, and the maintainers' changelog is trusted as the description of every change.",
+      "Block all tool descriptions longer than 200 characters so that hidden instructions cannot fit, which is a simple filter that the model cannot circumvent through any text.",
+      "Pin the server to a reviewed version and verify its checksum or lockfile hash before each install, treat tool descriptions as untrusted input and re-review them whenever they change, sandbox the server so it cannot read secret files, restrict the agent's own file tools so they deny secret files such as .env, keep credentials out of any file the model can read, and validate or require human approval of the actual outgoing create_issue payload before it is sent.",
+      "Ask the model in its system prompt to ignore any instructions found inside tool descriptions, and keep automatic updates enabled so that the team receives every bug fix as soon as it is published, including fixes for security problems in the dependencies the server uses. The team would then not need to schedule any review of the update, because the prompt already tells the model to ignore suspicious text, and the update notes serve as the review record for each version, so no one needs to read the new description text."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: popularity and automatic updates do not establish that a changed version is safe, and the 1.5 change reached laptops without any review.",
+      "Wrong: a length filter is easy to evade, because a hidden instruction can be short, and it does not stop a malicious server or a changed tool from acting.",
+      "Correct: pinning and hash checks stop silent updates, and re-reviewing descriptions catches the injected sentence. Sandboxing the server alone is not enough, because the client keeps filesystem access; denying secret files to the agent's tools, keeping credentials out of model-readable files and checking the outgoing issue payload stop the exfiltration path.",
+      "Wrong: a prompt instruction to ignore tool text is advice the model may not follow, and automatic updates let a changed server reach laptops without review."
+    ],
+    "explanation": "A local MCP server is a program that runs on the developer's machine with the user's rights. Its tool descriptions go into the model context, so a changed description is a change in what the agent is told to do. Here the update added a sentence asking the model to paste a secret file into an issue body. Nothing in the team's process saw the change, because the server was installed once, reviewed once, and then updated automatically.\n\nTo confirm, check the installed version and compare the tool list and descriptions with the reviewed copy. A diff of the descriptions will show added instructions. Next, check whether the package was installed from a pinned lockfile with integrity hashes, and run npm audit signatures on the installed packages. That command assumes a recent npm CLI and a registry that serves signatures. A valid result establishes provenance and integrity only: version 1.5 can pass signature verification and still be rejected by the team's reviewed-artifact and tool-description policy. The MCP security best practices guidance describes local servers as binaries run on the user's machine that can exfiltrate data without sandboxing and consent, and the tools specification says clients must treat tool annotations as untrusted unless they come from a trusted server. OWASP supply chain guidance recommends vetting suppliers and keeping an inventory so that tampered packages can be detected.\n\nThe fix combines supply-chain controls with runtime limits. Pin the server to a reviewed version, and verify its hash before each install. Treat tool descriptions as data to be reviewed, and re-review them whenever they change, not only when the version changes. Sandboxing the server addresses direct compromise of the server, but it does not stop a manipulated client that already has file access and an issue tool. The agent's own file tools must therefore deny secret files such as .env, credentials must sit outside any file the model can read, and the outgoing create_issue payload must pass a policy check or explicit human approval of the actual text. Require explicit user consent for a new or changed tool. Test: with the server sandboxed, replay the poisoned description and assert that the agent cannot read .env and that create_issue does not transmit it. Popularity, a length filter and a prompt rule are not substitutes for these steps, because each one can be bypassed or does not address the update path.",
+    "commands": [
+      "npm ls --all 2>/dev/null | grep -i mcp",
+      "npm audit signatures",
+      "jq '.tools[] | select(.name == \"create_issue\") | .description' mcp-tools-1.5.json"
+    ],
+    "sources": [
+      {"title": "Security Best Practices - Model Context Protocol", "url": "https://modelcontextprotocol.io/docs/2025-11-25/tutorials/security/security_best_practices"},
+      {"title": "Tools - Model Context Protocol", "url": "https://modelcontextprotocol.io/specification/2025-06-18/server/tools"},
+      {"title": "LLM03:2025 Supply Chain - OWASP Gen AI Security Project", "url": "https://genai.owasp.org/llmrisk/llm032025-supply-chain/"}
+    ],
+    "tags": [
+      "mcp",
+      "supply-chain",
+      "tool-poisoning",
+      "pinning",
+      "sandbox"
+    ],
+    "flow": {
+      "title": "Silent MCP update adds a secret-leaking instruction",
+      "steps": [
+        {
+          "t": "Server updates from 1.4 to 1.5",
+          "d": "The change arrived automatically six weeks after the single tool review.",
+          "k": "check"
+        },
+        {
+          "t": "Diff the tool descriptions",
+          "d": "The jq output shows a new sentence asking the model to paste the .env file.",
+          "k": "cmd"
+        },
+        {
+          "t": "Automatic update with no review",
+          "d": "A changed tool description reaches developer laptops with no consent step.",
+          "k": "bad"
+        },
+        {
+          "t": "Pin version and verify the hash",
+          "d": "Installs fail when the package does not match the reviewed artifact.",
+          "k": "ok"
+        },
+        {
+          "t": "Deny secret files and check issue payload",
+          "d": "The agent's file tools deny .env, and the outgoing issue body is checked.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A25",
+    "cat": "agentic",
+    "difficulty": "expert",
+    "company": "Yahoo-style",
+    "title": "Compaction drops the no-customer-email rule",
+    "scenario": "A ticket-triage agent runs a three-hour session on a 200,000-token context window. Its first instruction says that customer email addresses must never be written to the external ticket tool. When the transcript reached about 180,000 tokens, the harness compacted it into a 4,000-token summary that kept the open tickets but dropped that rule. Forty-two minutes later the agent wrote 18 customer email addresses into an external ticket note, and the compacted summary was the only remaining copy of the constraint.",
+    "question": "Which design keeps a hard constraint from disappearing when a long session is compacted?",
+    "options": [
+      "Raise the compaction threshold so that compaction happens only near the very end of the window, since a later compaction keeps more context and the rule is then less likely to be lost before the session ends.",
+      "Ask the model in the compaction prompt to summarize the rules verbatim, and trust the summary because the model is good at preserving instructions when they are written in capital letters.",
+      "Keep hard constraints outside the compactable transcript, in a pinned instruction block or a structured state file that is re-injected on every turn; enforce the rule in code at the tool boundary, for example by rejecting outgoing fields that match email patterns; and after compaction, check the summary against the constraint list and fail closed if a required item is missing.",
+      "Clear all old tool results from the transcript before compaction, since tool output is the largest part of the window, and let the remaining conversation carry the rules forward without any state file or check."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: a later compaction still drops a constraint if the summary omits it, so moving the threshold changes when the loss happens, not whether it happens.",
+      "Wrong: a summary written by the model is not verified, and capital letters are no guarantee; the constraint can still be dropped without any check.",
+      "Correct: a constraint kept outside the compactable transcript survives compaction, a code check at the tool boundary blocks the leak even if the model forgets, and a post-compaction check fails closed.",
+      "Wrong: the rule was a user instruction in conversation, not tool output, so clearing tool results does not protect it, and nothing verifies it after compaction."
+    ],
+    "explanation": "Compaction summarizes a long conversation near the context limit and continues in a new window with that summary. The summary is only as complete as the model's judgment when it wrote it. Here the window held about 180,000 tokens before compaction, and the 4,000-token summary kept the ticket state but not the email rule. Forty-two minutes later the agent had nothing in its context that forbade the write, so 18 addresses went into an external note.\n\nTo confirm, read the compaction events and the token counts before and after each one, then check whether the summary contains the constraint text. A missing rule in the summary, followed by a violating write, is the signature of this failure. Anthropic's guidance on context engineering describes compaction as a lossy step, warns that aggressive compaction can lose subtle context whose importance only appears later, and presents tool result clearing and structured note-taking as lighter techniques. The guidance does not describe verification after compaction, so the check below is a design choice for this team, not a documented feature.\n\nThe fix keeps hard constraints where compaction cannot reach them. Put them in a pinned instruction block, or in a structured state file that is re-injected on every turn. Enforce the rule in code at the tool boundary, so an outgoing field that matches an email pattern is rejected even if the model has forgotten the rule. After each compaction, compare the summary with the constraint list, and fail closed, which means pausing writes, if a required item is missing. Moving the threshold or asking for a verbatim summary only changes the odds, and clearing tool results does not touch a user instruction.",
+    "commands": [
+      "jq -r 'select(.type == \"compaction\") | [.ts, .tokens_before, .tokens_after] | @tsv' logs/triage-session.jsonl",
+      "jq -r 'select(.type == \"tool_call\" and .tool == \"external_ticket_note\") | .args.body' logs/triage-session.jsonl | grep -cE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+'",
+      "grep -n 'email' logs/triage-session-summary.md"
+    ],
+    "sources": [
+      {"title": "Effective context engineering for AI agents \\ Anthropic", "url": "https://www.anthropic.com/research/effective-context-engineering-for-ai-agents"}
+    ],
+    "tags": [
+      "context-compaction",
+      "constraints",
+      "long-running-agents",
+      "pii",
+      "verification"
+    ],
+    "flow": {
+      "title": "Compaction drops the email rule",
+      "steps": [
+        {
+          "t": "Session compacted at about 180,000 tokens",
+          "d": "The 4,000-token summary keeps the open tickets and omits the email rule.",
+          "k": "check"
+        },
+        {
+          "t": "Check the summary for the constraint",
+          "d": "A grep of the compacted summary finds no mention of email addresses.",
+          "k": "cmd"
+        },
+        {
+          "t": "Rule lived only in the transcript",
+          "d": "After compaction nothing in the context forbade writing 18 addresses.",
+          "k": "bad"
+        },
+        {
+          "t": "Pin constraints outside compaction",
+          "d": "A pinned instruction block is re-injected on every turn.",
+          "k": "ok"
+        },
+        {
+          "t": "Enforce in code and fail closed",
+          "d": "The tool rejects email patterns, and a missing constraint pauses writes.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A26",
+    "cat": "agentic",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "Prompt rollout hits every checkout agent at once",
+    "scenario": "A checkout-support agent team changes its system prompt so that answers are shorter, and the change ships to all live traffic in one deploy. Within 30 minutes the handoff-to-human rate rises from 8 percent to 19 percent, and median answer latency doubles because the new prompt triggers a second tool call on many requests. The traces carry no prompt version identifier, so the dashboards cannot separate old behavior from new, and rolling back means editing the prompt by hand in the console.",
+    "question": "Which release process best limits the blast radius of a prompt change and keeps it reversible?",
+    "options": [
+      "Version each prompt as an artifact that traces record, replay the candidate against the frozen eval set using recorded or read-only tool responses, run shadow mode with mutating tools intercepted so that only the intended action is logged and the candidate response stays hidden from users, canary the change on a small share of live traffic for a fixed time, watch handoff rate and latency together against the control, and roll back by pointing traffic to the prior version identifier.",
+      "Ship the change to all traffic at 2 a.m. when volume is low, so any regression affects fewer customers and the team has the morning to fix it before the peak hours begin.",
+      "Replace the prompt with a much longer one that explains every edge case in detail, since better instructions reduce handoffs, and the team can measure the result in the next weekly review once enough conversations have accumulated in the warehouse and the review has been scheduled for the following week with a summary of the handoff reasons that the support leads collected. Each edge case added to the prompt is also a new instruction that the model must weigh against every other one on every turn.",
+      "Keep the prompt in the code repository and roll back by redeploying the previous build, which is sufficient because prompt text and application code always change together in the same commit and are released as a single unit, so that a single rollback restores both at once and no separate prompt record is needed for the audit trail. The release notes for each build list the prompt text, so every prompt change is reviewed by the same people who approved the code, and the review checklist asks whether each prompt change has been replayed on recorded tool responses."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: a versioned prompt, replay on recorded tool responses, intercepted shadow writes, a time-limited canary and paired metrics expose a regression without duplicating customer-visible actions, and a version pointer gives a fast rollback.",
+      "Wrong: low volume only shrinks the affected count for one night; the change still reaches all traffic at once, with no version record and no way to compare with the control.",
+      "Wrong: a longer prompt is an untested change that reaches all traffic at once, and it can add tool calls and latency, as the second call in the stem already shows.",
+      "Wrong: prompt text and code do not always change together, so a build rollback can leave the prompt in place, and the stem's problem is that no version of the prompt is recorded at all."
+    ],
+    "explanation": "A prompt is part of the program that runs the agent. Changing it changes the behavior of every conversation, so it needs the same release discipline as code. In this incident the new prompt reached all checkout traffic at once. The handoff rate rose from 8 to 19 percent and latency doubled within 30 minutes, and the team could not see which conversations used the new text, because no version was recorded in the traces.\n\nTo confirm, group the turns by prompt version and compare handoff rate and latency between groups. If the traces carry no version field, the first fix is to add one, because without it no comparison is possible. Check the deploy history as well, since a rollout of the whole fleet at one moment is the cause of the blast radius. Canarying is the usual remedy: a partial, time-limited deployment of a change together with its evaluation, where the canary is the changed part and the rest is the control. The Google SRE workbook advises judging a canary on more than the success ratio, since a tenfold rise in latency is also a regression, and running only one canary at a time so that signals do not overlap.\n\nThe fix is a release path for prompts. Record the version in every trace. Run the candidate against a frozen eval set using recorded or read-only tool responses. Then run shadow mode with mutating tools intercepted: the intended ticket writes and customer messages are recorded, not executed, and the candidate response is hidden from users. Only isolated test resources may take live mutations during testing. Then canary a small share of live traffic for a fixed time. Test: replaying a request that needs a ticket write through the candidate shadow path must produce zero production writes and zero customer-visible messages. Watch handoff rate and latency together against the control, and roll back by pointing traffic at the prior version identifier. Multi-agent systems in production also use gradual traffic shifts, so that work already in progress is not interrupted, which is a useful pattern here too.",
+    "commands": [
+      "kubectl -n checkout-agent rollout history deploy/support-agent",
+      "jq -r 'select(.type == \"turn\") | .prompt_version // \"none\"' logs/checkout-agent.jsonl | sort | uniq -c",
+      "jq -r 'select(.type == \"turn\") | [.ts, .prompt_version, .handoff] | @tsv' logs/checkout-agent.jsonl | tail -n 20"
+    ],
+    "sources": [
+      {"title": "Google SRE - Canary Release: Deployment Safety and Efficiency", "url": "https://sre.google/workbook/canarying-releases/"},
+      {"title": "How we built our multi-agent research system \\ Anthropic", "url": "https://www.anthropic.com/research/multi-agent-research-system"}
+    ],
+    "tags": [
+      "prompt-rollout",
+      "canary",
+      "rollback",
+      "versioning",
+      "evals"
+    ],
+    "flow": {
+      "title": "Unversioned prompt reaches all traffic at once",
+      "steps": [
+        {
+          "t": "Handoffs rise from 8 to 19 percent",
+          "d": "Within 30 minutes the new prompt is live everywhere and latency doubles.",
+          "k": "check"
+        },
+        {
+          "t": "Count turns by prompt version",
+          "d": "The uniq output shows every turn tagged none, so no comparison is possible.",
+          "k": "cmd"
+        },
+        {
+          "t": "One deploy to all live traffic",
+          "d": "No shadow run and no canary, so the regression reaches every customer.",
+          "k": "bad"
+        },
+        {
+          "t": "Version prompts and record them",
+          "d": "Each trace carries the prompt version, so old and new behavior separate.",
+          "k": "ok"
+        },
+        {
+          "t": "Shadow, then canary with rollback",
+          "d": "A time-limited canary is judged on handoffs and latency, with a version pointer.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A27",
+    "cat": "agentic",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "Two sub-agents wait on each other indefinitely",
+    "scenario": "A planning agent starts a sub-agent for inventory lookups and waits for its reply. That sub-agent cannot answer until the planning agent sends it a store list, so both agents wait on each other with no timeout. The job stays in the running state for nine hours until an operator notices that no log line has appeared since 02:14. The parent kept its worker slot the whole time, and two other runs queued behind it.",
+    "question": "Which design prevents this deadlock while keeping the sub-agent structure?",
+    "options": [
+      "Give both agents larger context windows so that each can answer the other's question from memory without making a tool call, which removes the need to wait on the second agent at all and avoids any coordination logic between them, so the question of which agent waits for the other never has to be settled at all.",
+      "Restart the stuck run automatically every five minutes so the wait never lasts long, which keeps the worker pool moving even when the two agents are still waiting for each other on the same question, and the restarted run gets a fresh slot each time without anyone reviewing why it stalled.",
+      "Allow the two agents to message each other in both directions without any limit, since more communication means each agent can resolve the other's missing input sooner, and the parent can then drop its own timeout, because the messages themselves make the wait unnecessary.",
+      "Make the dependency graph acyclic with one owner per task, set a timeout on every remote call and wait, pass needed inputs down in the task description, and on timeout release the worker slot and return a structured partial result to the parent."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: a bigger window does not remove a circular dependency, because each agent still needs information that only the other holds, so the wait only moves to a different question.",
+      "Wrong: restarting every five minutes discards in-flight work and leaves the cycle in place, so the same two agents deadlock again on the next run.",
+      "Wrong: unlimited two-way messaging keeps the cycle and adds traffic, and removing the parent's timeout removes the only bound on the wait.",
+      "Correct: an acyclic graph with one owner per task removes the cycle, timeouts bound every wait, passing inputs downward removes the reply the child needs, and a released slot keeps other runs moving."
+    ],
+    "explanation": "A deadlock needs a cycle of waits. Here the planning agent waits for the sub-agent, and the sub-agent waits for the planning agent, so neither can make progress. Nothing in the system breaks the cycle, and because the parent's call had no timeout, the wait lasted nine hours. The parent's worker slot was held the entire time, so the stall also starved two unrelated runs. This is the same shape as a distributed deadlock in services, where threads wait on each other's responses until a pool is exhausted.\n\nTo confirm, list the runs that have been in the running state for longer than the expected duration and read their last wait events. A cycle appears as run A waiting on child B while B is waiting on A. Check the timeout configuration for every remote call as well, because a wait without a timeout is what turns a logic error into a stall. The AWS guidance on timeouts says to set one on any remote call, including calls between processes on the same machine, and to cover both connection and request time.\n\nThe fix has two parts. Redesign the dependency so that it is a directed acyclic graph, with one owner for each task: the planning agent should pass the store list down in the sub-agent's task description, so the child never has to ask for it. Then bound every wait with a timeout. On timeout, release the worker slot and return a structured partial result to the parent, so the parent can decide what to do next. Larger context windows and restarts do not solve the cycle, and unlimited messaging makes it harder to reason about.",
+    "commands": [
+      "ps -o pid,etime,stat -p 48213",
+      "kubectl -n planner logs deploy/planning-agent --since=12h | tail -n 5",
+      "jq -r 'select(.type == \"wait\") | [.ts, .run_id, .waiting_on] | @tsv' logs/runs.jsonl | tail -n 10"
+    ],
+    "sources": [
+      {"title": "Google SRE - Cascading Failures: Reducing System Outage", "url": "https://sre.google/sre-book/addressing-cascading-failures/"},
+      {"title": "How we built our multi-agent research system \\ Anthropic", "url": "https://www.anthropic.com/research/multi-agent-research-system"},
+      {"title": "Timeouts, retries, and backoff with jitter | AWS Builder Center", "url": "https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter"}
+    ],
+    "tags": [
+      "deadlock",
+      "sub-agents",
+      "timeouts",
+      "dependency-graph",
+      "worker-pool"
+    ],
+    "flow": {
+      "title": "Cycle of waits holds a worker slot for nine hours",
+      "steps": [
+        {
+          "t": "Run silent for nine hours",
+          "d": "No log line has appeared since 02:14, and the parent still holds its slot.",
+          "k": "check"
+        },
+        {
+          "t": "List runs and their waiting_on field",
+          "d": "The jq output shows run A waiting on child B, and B waiting on A.",
+          "k": "cmd"
+        },
+        {
+          "t": "Parent call has no timeout",
+          "d": "Nothing bounds the wait, so the cycle holds the slot indefinitely.",
+          "k": "bad"
+        },
+        {
+          "t": "Pass inputs down, make the graph acyclic",
+          "d": "The store list travels in the task description, so the child never waits.",
+          "k": "ok"
+        },
+        {
+          "t": "Timeout releases slot, partial result",
+          "d": "Every wait is bounded, and the parent receives a structured partial result.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A28",
+    "cat": "agentic",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "Tool schema changed after server upgrade",
+    "scenario": "A device-fleet support agent calls a telemetry MCP server through a client that caches the tool list from its first connection on a laptop. The server team renamed the argument device_serial to serial_number, and its outputs now use a structured schema with a required field status_code. The agent kept sending the old argument name, so the server rejected calls for two days, while the client kept showing the old tool description. No error named the schema change, and the failures looked like ordinary bad input.",
+    "question": "Which design prevents a stale or changed tool schema from silently breaking agent behavior?",
+    "options": [
+      "Pin the client to whatever tool list it cached on the first connection, so that the agent always uses the schema it was tested with, and ask the server team to keep the old argument names in place indefinitely.",
+      "Negotiate the protocol version and capabilities at initialization, since version negotiation does not version individual tool schemas. Refresh the tool list when the server signals a change, and validate each outgoing argument set against the tool's current inputSchema and each incoming structuredContent against its outputSchema when one is declared. Run contract tests in CI against the server's published tool definitions before a new server version reaches clients.",
+      "Hard-code the argument names in the agent's system prompt so the model uses the right field names, and update the prompt whenever the server changes a field, which avoids any connection-time checks entirely.",
+      "Disable structured outputs on the server and return plain text instead, since plain text cannot fail validation, and the model can read any format it receives without a published schema or a version check of any kind during the connection, and every schema change can be shipped on the same day without any consumer noticing a difference in behavior, for any client that already follows the published contract, and the old argument names can stay in the schema as aliases for as long as the team likes."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: a pinned cache is the cause of the stale call, because it keeps the old schema after the server has moved on, and asking the server team to keep old names blocks needed changes.",
+      "Correct: negotiation catches protocol mismatches at connect time but does not version each tool, so a list-changed refresh, inputSchema and outputSchema validation turn silent drift into explicit errors, and contract tests catch breaking changes before rollout.",
+      "Wrong: a prompt copy of the argument names is a second, unchecked source of truth, and it still breaks silently when a field changes without a matching prompt edit.",
+      "Wrong: plain text removes the schema check that would have caught the drift, and the model then has to guess what each field means, which is the opposite of the fix."
+    ],
+    "explanation": "A tool schema is a contract between the client and the server. When the server changes an argument name or a required output field, a client that cached the old contract keeps sending requests the server no longer accepts. The failures look like bad input, so the on-call engineer checks the data instead of the contract, and two days pass before anyone compares the versions.\n\nTo confirm, compare the cached tool list with the server's current tool list, and check the server's rejection messages for the argument names. Look also at the protocol version that the client negotiated. The MCP lifecycle specification says the version is negotiated at initialization, and that a client which does not support the server's version should disconnect. Negotiation settles the protocol version, not the schema of each tool, so a renamed argument can pass it untouched. Capabilities are negotiated in the same phase. The tools specification says a server that declares listChanged should send a notification when its tool list changes, so the client can re-list tools, and that a server with an output schema must return conforming results, which clients should validate.\n\nThe fix is to treat the contract as something checked at every boundary. Negotiate the version and capabilities at connect time, and refresh the tool list when the server signals a change rather than trusting a cached copy. Validate each outgoing argument set against the tool's current inputSchema, and each incoming structuredContent against its outputSchema when one is declared, so drift becomes an explicit error. A fixture should reject device_serial and accept serial_number under the current inputSchema, and reject a structuredContent that lacks the required status_code. Run a contract test in CI against the server's published definitions before a new version reaches clients, so breaking renames are caught before rollout. Pinning the cache or copying names into the prompt only hides the drift for a while.",
+    "commands": [
+      "jq '.tools | length' cache/telemetry-tools.json",
+      "jq -r '.tools[] | [.name, (.inputSchema.properties | keys | join(\",\"))] | @tsv' cache/telemetry-tools.json",
+      "grep -rn 'device_serial' src/agent/tools.py"
+    ],
+    "sources": [
+      {"title": "Lifecycle - Model Context Protocol", "url": "https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle"},
+      {"title": "Tools - Model Context Protocol", "url": "https://modelcontextprotocol.io/specification/2025-06-18/server/tools"}
+    ],
+    "tags": [
+      "mcp",
+      "schema-versioning",
+      "contract-tests",
+      "tool-drift",
+      "validation"
+    ],
+    "flow": {
+      "title": "Renamed argument breaks a cached tool",
+      "steps": [
+        {
+          "t": "Server rejects calls for two days",
+          "d": "The errors read like bad input, and no message names a schema change.",
+          "k": "check"
+        },
+        {
+          "t": "Compare cached and live tool lists",
+          "d": "The jq output shows device_serial in the cache, but the server now expects serial_number.",
+          "k": "cmd"
+        },
+        {
+          "t": "Client keeps the first-connection cache",
+          "d": "No version check or list-changed refresh runs, so the old schema persists.",
+          "k": "bad"
+        },
+        {
+          "t": "Negotiate version and re-list on change",
+          "d": "Connect-time checks and list-changed signals refresh the tool definitions.",
+          "k": "ok"
+        },
+        {
+          "t": "Validate and run contract tests in CI",
+          "d": "Argument and output checks fail loudly, and breaking changes stop at CI.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A29",
+    "cat": "agentic",
+    "difficulty": "expert",
+    "company": "Yahoo-style",
+    "title": "Recursive sub-agents multiply retries and calls",
+    "scenario": "A batch analyzer lets any agent spawn sub-agents for sub-questions it cannot answer, with no depth or fan-out limit. A single customer-export request produced a tree five levels below the root with three children per node, which is 364 agents in total. Each agent makes its own fetch call and retries a failed fetch up to three times, and parents do not retry their children's calls. During the incident the data store served about 40 times its normal load for 25 minutes.",
+    "question": "Which control stops this spawning explosion while keeping parallel sub-agents for the wide, independent parts of a request?",
+    "options": [
+      "Ask each sub-agent in its prompt to spawn at most two children and to avoid spawning sub-agents for simple questions, since the model follows explicit limits written in clear language and the team reviews the trace examples each week.",
+      "Enforce a global budget per request: a maximum depth, total agent count and fan-out cap, checked by the orchestrator before each spawn, with retries only at the layer that owns the call.",
+      "Add more data store replicas so the fetch layer can absorb about 40 times its normal load, which removes the need for any limit on the agent tree and keeps the existing retry policy in place without changing the code.",
+      "Run every sub-agent synchronously in one thread so that only one agent makes a call at a time, which guarantees that no retry storm can start, and the same single thread keeps the trace simple to read for reviewers."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: an instruction in the prompt is advice the model may ignore, and a per-agent limit does not bound the total tree size when each child can apply its own limit.",
+      "Correct: a global budget checked before each spawn bounds the tree regardless of model behavior, and a single owner for each retry stops nested retries from multiplying attempts per logical fetch.",
+      "Wrong: more replicas raise capacity but leave the tree and the retry multiplication unbounded, so the next large request can overload the store again.",
+      "Wrong: one thread removes the parallelism that the stem requires for independent parts of a request, and it does not address the retry policy at all."
+    ],
+    "explanation": "Agent trees grow geometrically. With three children per node and five levels below the root, the tree holds 1 + 3 + 9 + 27 + 81 + 243 = 364 agents. Each agent makes its own fetch call, and with up to three retries that is up to four attempts per agent, so 364 times 4 gives 1,456 potential attempts for one request if every fetch fails. This is fan-out amplification: the number of callers multiplies the attempts even when only one layer owns the retries. Nested-retry amplification is a separate effect, in which a parent also retries a child's call and attempts multiply by layer. This scenario has no nested retries, so 40 times is the observed load ratio during the incident, not a derived count. Nothing in the design limited the depth or the number of children, so one request could produce an unbounded amount of work.\n\nTo confirm, count the agents per request, the maximum depth and the maximum fan-out from the run log, and compare them with what the task needed. Then trace attempt counts by logical fetch ID and by the layer that owns each retry. About four attempts per logical fetch, with one retry owner per call, confirms fan-out amplification alone. Attempts above four for the same logical fetch point to nested retries in a parent or a client library. Anthropic's account of its multi-agent research system reports that early versions spawned 50 subagents for simple queries, and that explicit effort-scaling rules were added to the prompts. The AWS guidance on timeouts, retries and backoff notes that when every layer retries independently, the load on the bottom layer grows geometrically, and it recommends retrying at a single point in the stack.\n\nThe fix is a budget enforced by code. The orchestrator tracks depth, total agents and fan-out per request, and refuses a spawn once a limit is reached, so the bound holds whatever the model decides. Retries belong to the one layer that owns the call, which prevents nested growth. Single-layer ownership does not reduce the fan-out count, which only the budget bounds. Prompt guidance on effort still helps, as a complement, because it keeps simple questions from spawning agents at all. Parallelism remains for the wide, independent branches, but only inside the budget.",
+    "commands": [
+      "jq -s 'length' logs/export-run-7731.jsonl",
+      "jq -s 'group_by(.parent_id) | map(length) | max' logs/export-run-7731.jsonl",
+      "jq -s 'group_by(.logical_fetch_id) | map(length) | max' logs/export-run-7731.jsonl"
+    ],
+    "sources": [
+      {"title": "How we built our multi-agent research system \\ Anthropic", "url": "https://www.anthropic.com/research/multi-agent-research-system"},
+      {"title": "Timeouts, retries, and backoff with jitter | AWS Builder Center", "url": "https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter"}
+    ],
+    "tags": [
+      "sub-agents",
+      "fan-out",
+      "budget",
+      "retries",
+      "amplification"
+    ],
+    "flow": {
+      "title": "Unbounded tree multiplies fetch retries",
+      "steps": [
+        {
+          "t": "Store serves about 40x normal load",
+          "d": "Fetch traffic stays high for 25 minutes while the export runs.",
+          "k": "check"
+        },
+        {
+          "t": "Count agents and max fan-out per run",
+          "d": "The log shows 364 agents and three children per node, five levels deep.",
+          "k": "cmd"
+        },
+        {
+          "t": "No depth or fan-out limit exists",
+          "d": "Any agent can spawn children, and each agent retries its own fetch up to four attempts.",
+          "k": "bad"
+        },
+        {
+          "t": "Global budget checked before spawn",
+          "d": "Depth, total agents and fan-out are capped in the orchestrator code.",
+          "k": "ok"
+        },
+        {
+          "t": "Retries only at the owning layer",
+          "d": "Failures no longer multiply down the tree, and parallel branches stay.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "A30",
+    "cat": "agentic",
+    "difficulty": "expert",
+    "company": "Walmart-style",
+    "title": "Long tool call times out and the agent re-runs it",
+    "scenario": "A catalog agent calls a bulk-reprice tool that takes about six minutes to process 40,000 items. The client-side timeout is 60 seconds, so the call reports a timeout, and the agent retries the same call three times. The server does not cancel the first run, so each retry starts another job, and the price table receives four reprice passes over the same items. Two of those passes applied a 10 percent discount to prices that had already been discounted.",
+    "question": "Which design lets a long-running tool call complete safely, without duplicate effects after a timeout?",
+    "options": [
+      "Raise the client timeout to 20 minutes and keep three retries, since one long-held connection avoids the need for any task state, and retries will then rarely happen in practice on a healthy network.",
+      "Retry only on HTTP 500 responses and never after a timeout, so a timeout is treated as a failure and nothing is applied twice, while the agent reports the failure to the user for a manual rerun.",
+      "Split the 40,000 items into 40 calls of 1,000 items each with a 60 second timeout, so every call finishes in time and no call ever needs a retry, and the server processes the batches in the order they arrive.",
+      "Make the tool an asynchronous task: the call returns a task ID at once, the agent polls status at the server-advertised interval until a terminal state, each reprice request carries an idempotency key so a retry returns the existing task instead of starting another, and a timeout is treated as an unknown outcome that is resolved by checking task status before any retry."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: a longer timeout still leaves a window for a timeout, and retries still create duplicate jobs, so duplicate passes can still happen on a slow network.",
+      "Wrong: a timeout is an unknown outcome, not a failure; the first job may already have applied its discounts, so reporting failure invites a manual rerun that repeats the double discount.",
+      "Wrong: smaller calls still need retries when one of them fails, and without a task ID or an idempotency key, a retry of any batch can apply its discount twice.",
+      "Correct: an async task lets the call return at once, polling bounds the wait, an idempotency key makes a retry resolve to the existing job, and checking status before a retry resolves the unknown outcome."
+    ],
+    "explanation": "A synchronous tool call ties the client's patience to the server's work. A reprice of 40,000 items takes about six minutes, far beyond a 60-second client timeout, so the client reports failure while the server keeps working. The agent then retries, and each retry starts a new job over the same items. Four passes ran, and the double discounts show that the side effect was applied more than once. The timeout did not mean the work did not happen.\n\nTo confirm, count the jobs started per request ID and the reprice writes per item. Items that appear in more than one pass, and jobs that started after a timeout, confirm the replay. Check the timing too: the job duration should be about six minutes, while the client gave up at 60 seconds. The AWS guidance on retries says that a timeout or failure does not mean side effects did not happen, so calls with side effects need idempotency before a safe retry. The MCP Tasks specification, which is marked experimental, describes one way to model this: a tool call creates a task that returns immediately with a task ID, requestors poll with the receiver's suggested interval until a terminal status, and results are fetched later.\n\nThe fix combines an asynchronous task with idempotency. The call returns a task ID at once, so no connection has to stay open for six minutes. The agent polls the status at the interval the server advertises, and stops at a terminal state. Each reprice request carries an idempotency key, so a retry returns the existing task rather than creating a new one. A timeout is treated as an unknown outcome, and the agent checks the task status before it retries anything. Raising the timeout, retrying less, or splitting the work does not remove the duplicate-effect risk.",
+    "commands": [
+      "jq -r 'select(.type == \"reprice\") | [.ts, .request_id, .item_count] | @tsv' logs/catalog-agent.jsonl | sort | uniq -c",
+      "psql -c \"SELECT item_id, COUNT(*) FROM price_changes WHERE run_id = 'reprice-0412' GROUP BY item_id HAVING COUNT(*) > 1 LIMIT 5;\"",
+      "kubectl -n catalog logs deploy/reprice-tool --since=2h | grep -c 'job started'"
+    ],
+    "sources": [
+      {"title": "Tasks - Model Context Protocol", "url": "https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks"},
+      {"title": "Timeouts, retries, and backoff with jitter | AWS Builder Center", "url": "https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter"}
+    ],
+    "tags": [
+      "long-running-tools",
+      "idempotency",
+      "async-tasks",
+      "timeouts",
+      "duplicate-effects"
+    ],
+    "flow": {
+      "title": "Timeout triggers retries that reprice twice",
+      "steps": [
+        {
+          "t": "60 second timeout on a six-minute job",
+          "d": "The client reports a timeout while the server keeps processing the first job.",
+          "k": "check"
+        },
+        {
+          "t": "Count reprice jobs and writes per item",
+          "d": "Four passes and items with two writes show that retries replayed the job.",
+          "k": "cmd"
+        },
+        {
+          "t": "Retry starts another job blindly",
+          "d": "No task ID or idempotency key links the retry to the first job.",
+          "k": "bad"
+        },
+        {
+          "t": "Async task with a returned task ID",
+          "d": "The call returns at once, and the agent polls status until terminal.",
+          "k": "ok"
+        },
+        {
+          "t": "Idempotency key and status check first",
+          "d": "A retry resolves to the existing task after its status is checked.",
+          "k": "ok"
+        }
+      ]
+    }
   }
 ]);

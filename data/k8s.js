@@ -1713,5 +1713,375 @@
         }
       ]
     }
+  },
+  {
+    "id": "K26",
+    "cat": "k8s",
+    "difficulty": "expert",
+    "company": "Yahoo-style",
+    "title": "CoreDNS NXDOMAIN storm from ndots:5 search expansion",
+    "scenario": "A checkout service in namespace orders calls a partner API at api.partner.example.com. After a traffic increase its outbound call p99 rose from 40 ms to 900 ms, and CoreDNS query volume tripled. Most upstream answers are NXDOMAIN, yet the partner hostname resolves at once when the lookup uses a trailing dot. The pod's /etc/resolv.conf has search orders.svc.cluster.local, svc.cluster.local, cluster.local and corp.example.internal, with options ndots:5.",
+    "question": "Which change removes most of the wasted lookups with the smallest blast radius, and what should be checked first?",
+    "options": [
+      "Confirm the search list with kubectl exec and getent, then set dnsConfig ndots to 2 on the checkout Deployment only, so the partner name is tried as an absolute name first; compare the NXDOMAIN rate and p99 latency after the rollout.",
+      "Raise the CoreDNS replica count and enlarge the cache plugin in the Corefile, so repeated NXDOMAIN answers are served from cache; the search expansion keeps running, and the extra CoreDNS capacity absorbs the added load on every node.",
+      "Set dnsPolicy to Default on the checkout pods, so they read the node's resolv.conf and skip the cluster search list; in-cluster service names then stop resolving, so the checkout code must switch to IP addresses for its database lookups.",
+      "Set ndots to 1 cluster-wide in the kubelet configuration, so every pod writes a resolv.conf that tries the absolute name first; this is safe because it changes only names that contain a dot."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: ndots 2 makes the 3-dot partner name go straight to the absolute lookup, which removes the four NXDOMAIN search attempts per record type; limiting the change to one Deployment keeps the blast radius small.",
+      "Wrong: caching does not stop the pod from generating the queries; the misconception is that a bigger DNS tier removes the amplification rather than serving it faster.",
+      "Wrong: dnsPolicy Default gives the pod the node's resolv.conf without cluster search domains, so in-cluster service names stop resolving; the misconception is that removing search domains is free.",
+      "Wrong: ndots is not a kubelet-wide setting; it comes from the Pod's DNS config merged with its DNS policy, and single-label service names still rely on the search list; the misconception is that one global flag is safe."
+    ],
+    "explanation": "Kubernetes writes a resolv.conf into each pod. It points at the cluster DNS server and carries a search list built from the pod namespace, the cluster domain and any host search domains, plus the default option ndots:5. The resolver counts the dots in a name. If a name has fewer dots than ndots, it is treated as relative: each search suffix is appended and queried in order, and only then is the name tried as written. The name api.partner.example.com has 3 dots, which is fewer than 5, so every lookup walks the search list first. With the four suffixes in this pod, each record type sends four NXDOMAIN queries and then one successful query. The resolver asks for both A and AAAA. In the observed resolver trace for this application, each uncached dual-stack resolution sent four unsuccessful search-path candidates and then the absolute name for each record type, which is 2 x 5 = 10 queries, 8 of them NXDOMAIN. Treat 10 as the observed count per uncached dual-stack resolution, not per outbound call: the measured lookups had no application-level DNS cache, and an application-level cache would send fewer.\n\nTo confirm, read the pod's resolv.conf. Count the queries with resolver or CoreDNS query logging, or with a packet capture on the pod's network namespace filtered to port 53. Check that each uncached lookup shows four NXDOMAIN candidates per record type before the absolute name. If the Corefile enables the log plugin, the CoreDNS logs show each query name, so the command in the list counts them. A getent lookup is only a comparison, and only when it uses the same resolver path as the application; it need not issue both record types. Then resolve the same name with a trailing dot, api.partner.example.com., which is treated as absolute and skips the search list. If the trailing-dot lookup is fast and the plain lookup walks four suffixes, the search path is the cause. CoreDNS exposes coredns_dns_responses_total by rcode on its metrics port, which shows whether NXDOMAIN dominates.\n\nTo fix safely, set dnsConfig options ndots to 2 on the checkout Deployment only, assuming it has no other dnsConfig fields. Names with two or more dots, such as the partner hostname, are then tried as absolute names first, and short service names such as payments.orders still use the search list. Roll it out to this one Deployment, then watch the NXDOMAIN rate and p99 latency before changing other workloads. Avoid dnsPolicy Default, because it removes the cluster service names.\n\nTo prevent, choose an ndots value that matches the naming used in each namespace, and alert on the NXDOMAIN share of CoreDNS responses as a regression signal.",
+    "commands": [
+      "kubectl exec -n orders deploy/checkout -- cat /etc/resolv.conf",
+      "kubectl exec -n orders deploy/checkout -- getent hosts api.partner.example.com",
+      "kubectl exec -n orders deploy/checkout -- getent hosts api.partner.example.com.",
+      "kubectl -n kube-system logs deploy/coredns --since=10m | grep -c api.partner.example.com",
+      "kubectl patch deployment checkout -n orders --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"dnsConfig\":{\"options\":[{\"name\":\"ndots\",\"value\":\"2\"}]}}}}}'",
+      "kubectl rollout status deployment/checkout -n orders"
+    ],
+    "tags": [
+      "kubernetes",
+      "dns",
+      "coredns",
+      "ndots"
+    ],
+    "sources": [
+      {
+        "title": "DNS for Services and Pods | Kubernetes",
+        "url": "https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/"
+      }
+    ],
+    "flow": {
+      "title": "ndots search expansion storm",
+      "steps": [
+        {
+          "t": "p99 up and CoreDNS volume tripled",
+          "d": "Outbound call latency and DNS query volume rose together after the traffic increase.",
+          "k": "check"
+        },
+        {
+          "t": "Read resolv.conf and test both names",
+          "d": "Compare the plain name with the trailing-dot name from inside the pod.",
+          "k": "cmd"
+        },
+        {
+          "t": "Uncached lookups walk four suffixes",
+          "d": "ndots:5 treats a 3-dot name as relative; the observed trace shows 8 of 10 queries per uncached lookup are NXDOMAIN.",
+          "k": "bad"
+        },
+        {
+          "t": "Set ndots 2 on checkout only",
+          "d": "Patch dnsConfig on one Deployment and roll it out, then watch the NXDOMAIN share.",
+          "k": "cmd"
+        },
+        {
+          "t": "NXDOMAIN share and p99 fall",
+          "d": "Fewer wasted queries, and outbound latency returns toward the 40 ms baseline.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "K27",
+    "cat": "k8s",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "Node drain stuck behind a PDB with one replica",
+    "scenario": "Worker node w-07 needs a kernel patch and was cordoned at 14:00. kubectl drain w-07 --ignore-daemonsets has run for 20 minutes and keeps reporting that the eviction of one inventory-cache pod is still pending. The inventory-cache Deployment in namespace cache has replicas 1, and its PodDisruptionBudget sets minAvailable to 1. The budget status shows disruptionsAllowed 0, currentHealthy 1 and desiredHealthy 1. The other nodes have spare CPU and memory.",
+    "question": "What is the safest way to unblock the drain without weakening the protection for the cache?",
+    "options": [
+      "Delete the PodDisruptionBudget so the eviction is no longer checked, then run kubectl drain with --disable-eviction so the pod is deleted directly; it restarts on another node within seconds, so the cache is cold only briefly and the patch window stays on time.",
+      "Add --force to the kubectl drain command, because it overrides the PodDisruptionBudget for pods that have a controller, so the eviction finishes in the same pass and the kernel patch can continue on schedule without touching the cache.",
+      "Set maxUnavailable to 100 percent on the PodDisruptionBudget while keeping minAvailable, so the budget allows every pod to be disrupted; the drain then completes, and the budget can be reverted once the node is back in service.",
+      "Scale inventory-cache to 2 replicas and wait until the new pod is Ready, so disruptionsAllowed becomes 1; then drain again, which evicts the old pod while the new one serves."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: deleting the budget and bypassing eviction removes the only guard for a single cache pod and causes an outage; the misconception is that a blocked drain is a bug to route around rather than a safety rule.",
+      "Wrong: --force only applies to pods that no controller manages and does not override a PodDisruptionBudget; the misconception is that --force is a general override.",
+      "Wrong: a PodDisruptionBudget sets either minAvailable or maxUnavailable, not both, so the API rejects this edit; the misconception is that a budget can be widened by adding a second field.",
+      "Correct: a second replica makes currentHealthy 2 against desiredHealthy 1, so one disruption is allowed; the old pod can be evicted while the new pod on another node serves traffic."
+    ],
+    "explanation": "A PodDisruptionBudget limits voluntary disruptions. Its desired healthy count comes from minAvailable, or from the replica total minus maxUnavailable. The disruption controller counts currentHealthy pods and computes disruptionsAllowed as currentHealthy minus desiredHealthy. In this scenario minAvailable is 1 and there is one healthy pod, so disruptionsAllowed is 1 minus 1, which is 0. The Eviction API must respect that number, so it rejects the eviction of the only pod. kubectl drain works through evictions, so it keeps retrying until its timeout, and the node stays cordoned with the pod still running.\n\nTo confirm, read the budget status with kubectl get pdb and check disruptionsAllowed, currentHealthy and desiredHealthy. Confirm that the Deployment has replicas 1 and that this pod is the only healthy one. Check that the other nodes have room for a second pod, because the fix needs capacity for it.\n\nTo fix safely, add a replica rather than removing protection. Scale the Deployment to 2 and wait for the new pod to be Ready. Confirm that currentHealthy is 2 and disruptionsAllowed is 1. Then run the drain again. The eviction removes the old pod from w-07 while the new pod serves from another node. If the new pod cannot schedule, stop and add capacity first, because the drain is waiting for a safe state rather than failing.\n\nTo prevent, run single-replica workloads with a budget that cannot block drains, or run at least two replicas for any service with a minAvailable of 1. Schedule node maintenance only after checking disruptionsAllowed for every budget on the node. Do not delete the budget, bypass the Eviction API or use --force to get past a budget, because each of those removes the protection the budget exists to give.",
+    "commands": [
+      "kubectl get pdb inventory-cache -n cache -o jsonpath='{.status}'",
+      "kubectl get deploy inventory-cache -n cache",
+      "kubectl scale deployment/inventory-cache -n cache --replicas=2",
+      "kubectl rollout status deployment/inventory-cache -n cache",
+      "kubectl drain w-07 --ignore-daemonsets"
+    ],
+    "tags": [
+      "kubernetes",
+      "pdb",
+      "drain",
+      "eviction"
+    ],
+    "sources": [
+      {
+        "title": "Disruptions | Kubernetes",
+        "url": "https://kubernetes.io/docs/concepts/workloads/pods/disruptions/"
+      }
+    ],
+    "flow": {
+      "title": "Drain blocked by PDB",
+      "steps": [
+        {
+          "t": "Drain stuck on one cache pod",
+          "d": "kubectl drain keeps waiting for the eviction of one inventory-cache pod on w-07.",
+          "k": "check"
+        },
+        {
+          "t": "Read the PDB status",
+          "d": "Check disruptionsAllowed, currentHealthy and desiredHealthy in the budget status.",
+          "k": "cmd"
+        },
+        {
+          "t": "One replica, minAvailable 1",
+          "d": "disruptionsAllowed is 0, so the Eviction API rejects the only pod.",
+          "k": "bad"
+        },
+        {
+          "t": "Scale to 2 and wait for Ready",
+          "d": "A second healthy pod raises disruptionsAllowed to 1; confirm the rollout completes.",
+          "k": "cmd"
+        },
+        {
+          "t": "Drain completes safely",
+          "d": "The old pod is evicted from w-07 and the new pod serves from another node.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "K28",
+    "cat": "k8s",
+    "difficulty": "expert",
+    "company": "General",
+    "title": "Controller throttled by API server 429 responses",
+    "scenario": "An inventory sync controller in namespace platform lists every Pod in the cluster every 2 seconds, without pagination and without a shared informer cache. Since a release last week its logs show 429 Too Many Requests responses with Retry-After headers, and reconciliation of other resources is 40 seconds behind. The API server metric apiserver_flowcontrol_rejected_requests_total is climbing for the workload-low priority level, and apiserver_flowcontrol_current_inqueue_requests is rising with it. The controller's service account maps to that priority level through a FlowSchema.",
+    "question": "What is the most effective fix, and what evidence should confirm it?",
+    "options": [
+      "Restart the kube-apiserver pods, since 429 responses accumulate in the server's memory and a restart clears the queue; then add a second controller replica so the list load is split across two identities and the throttle no longer applies to either one.",
+      "Confirm with the rejected-request and queue-wait metrics for workload-low, then change the controller to use a shared informer cache with paginated or watch-based lists and a lower request rate; leave the flow control settings unchanged, since they protect the other clients.",
+      "Add a PriorityLevelConfiguration of type Exempt for the controller's service account, so its requests bypass fair queuing and are never rejected; exempt flows are the standard fix for any controller that receives 429 responses, and they remove the throttle for that controller while the cluster keeps running.",
+      "Delete the FlowSchema that maps the controller's service account, so its requests match another applicable schema, possibly at a different priority level; then check that the 429 count in the metrics stops rising."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: 429 responses come from the priority level's concurrency and queue limits, not from memory that a restart clears, and a second replica doubles the list load; the misconception is that a restart or an extra replica fixes a throttle.",
+      "Correct: the metrics confirm which priority level throttles, and fixing the request pattern lowers demand without weakening protection for other clients.",
+      "Wrong: an Exempt level is never queued or rejected, so a runaway controller can starve every other client of the API server; the misconception is that exemption is a throttle fix rather than a protection bypass.",
+      "Wrong: Deleting the matching FlowSchema makes requests match another applicable schema, ultimately the mandatory catch-all. It does not guarantee an unlimited priority level or reduce the controller's request load, and may change isolation for clients matched by that schema; the misconception is that removing a schema removes the throttle."
+    ],
+    "explanation": "The API server's Priority and Fairness feature sorts incoming requests into flows using FlowSchema objects. Each flow is assigned to a PriorityLevelConfiguration, which has a share of concurrency. When a level gets more requests than its concurrency allows, a Reject type returns HTTP 429 at once, while a Queue type holds the extra requests and shares progress fairly among flows. A controller that lists every Pod every 2 seconds sends a heavy, repeated stream of requests. Each list occupies seats in proportion to the number of objects it returns, so a full unpaginated list of a large cluster takes many seats at once. The workload-low level saturates, and the controller's own reconciles wait in the queue or are rejected.\n\nTo confirm, read apiserver_flowcontrol_rejected_requests_total, apiserver_flowcontrol_current_inqueue_requests and apiserver_flowcontrol_request_wait_duration_seconds from the API server metrics endpoint. These are labelled by flow_schema and priority_level, which shows which level is throttling. Check which FlowSchema matches the controller's service account with kubectl get flowschemas. Confirm that the rejections rise with the controller's list rate rather than with user traffic.\n\nTo fix, change the controller so it reads from a shared informer cache, uses watches instead of repeated full lists, and pages any large list with limit and continue. Lower its request rate too, for example with a longer resync period. These changes reduce seat use at the source. Then watch the rejection counter fall after the release.\n\nTo prevent, review new controllers against API request budgets before release, and alert on rising rejections per priority level. Do not raise the limits on other clients, exempt the controller or delete flow schemas to make the throttle go away, because each of those moves the cost onto everyone else who shares the API server.",
+    "commands": [
+      "kubectl get --raw /metrics | grep apiserver_flowcontrol_rejected_requests_total",
+      "kubectl get flowschemas",
+      "kubectl get prioritylevelconfigurations",
+      "kubectl logs deploy/inventory-sync -n platform --since=10m | grep -c 429"
+    ],
+    "tags": [
+      "kubernetes",
+      "apiserver",
+      "flowcontrol",
+      "rate-limiting"
+    ],
+    "sources": [
+      {
+        "title": "API Priority and Fairness | Kubernetes",
+        "url": "https://kubernetes.io/docs/concepts/cluster-administration/flow-control/"
+      }
+    ],
+    "flow": {
+      "title": "API server 429 throttling",
+      "steps": [
+        {
+          "t": "Reconciles lag, 429 in logs",
+          "d": "The controller logs 429 responses and other resources reconcile 40 seconds late.",
+          "k": "check"
+        },
+        {
+          "t": "Read APF rejection and queue metrics",
+          "d": "Filter the API server metrics by flow_schema and priority_level for workload-low.",
+          "k": "cmd"
+        },
+        {
+          "t": "Full pod list every 2 seconds",
+          "d": "Unpaginated full lists take many seats, which saturates the workload-low level.",
+          "k": "bad"
+        },
+        {
+          "t": "Move to informer cache and paged lists",
+          "d": "Read from a shared cache, use watches and page any remaining large lists.",
+          "k": "cmd"
+        },
+        {
+          "t": "Rejections fall, reconciles recover",
+          "d": "The rejection counter stops rising and reconciliation catches up.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "K29",
+    "cat": "k8s",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "Pods stuck ContainerCreating after host-local reservations leak",
+    "scenario": "Pods scheduled to worker node node-07 have been in ContainerCreating for 35 minutes, while pods on the other 11 nodes start normally. kubectl describe pod shows no image pull errors, and the events include FailedCreatePodSandBox, while the CNI log for the sandbox reports that the host-local range has no free address. The cluster uses host-local IPAM with a 254-address range for each node. On node-07 the files named as IPv4 addresses in the network's reservation directory number 254, but only 61 pods run on that node.",
+    "question": "What is the most likely cause, and what is the safe way to recover node-07?",
+    "options": [
+      "The node's cloud subnet is exhausted, so the VPC cannot give node-07 any new address; add a larger subnet to the node pool and move node-07 into it, because host-local ranges are drawn from the VPC subnet on each node. Other nodes in the same pool would share that exhaustion, so the fault would not be isolated to one node.",
+      "Stale host-local reservations fill node-07's range while only 61 pods run; drain the node, prove each reservation is stale against all runtime sandboxes, remove only those using the deployment's supported procedure, then verify capacity before uncordoning.",
+      "The kubelet is out of memory on node-07 and cannot start the pause container, so restart the kubelet and raise its memory limit; IP allocation is not involved, because host-network pods on the same node would still start. Its pods would fail with memory messages rather than CNI errors.",
+      "The kube-proxy iptables rules are full on node-07, so the sandbox cannot attach to the bridge; flush the nat table with iptables -F on the node and restart kube-proxy to recover the pods quickly. Its kube-proxy logs would show the same error on every node, and Service traffic would fail first."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: host-local draws addresses from the range in the node's own CNI config, not from the cloud subnet, and the other nodes would show the same failure; the misconception is that every address shortage is a VPC problem.",
+      "Correct: host-local keeps its state per node, so leaked reservations can fill one node's range while other nodes still allocate; the count of 254 reservation entries against 61 running pods is a lead, and each reservation must be checked against live sandboxes before removal.",
+      "Wrong: a kubelet memory fault does not produce sandbox network failures tied to a full address range; the misconception is that any stuck pod means a node resource problem.",
+      "Wrong: kube-proxy programs Service routing rules and does not allocate pod addresses, and flushing the nat table would break Service traffic on the node; the misconception is that sandbox setup needs NAT rules."
+    ],
+    "explanation": "Kubelet does not load CNI plugins itself. When a pod starts, kubelet asks the container runtime to create the pod sandbox, and the runtime invokes the configured CNI plugin to attach the sandbox to the pod network. The plugin asks an IPAM plugin for an address. With host-local IPAM, each node keeps its own allocation state on its local filesystem, in the plugin's data directory, and hands out addresses round-robin within its configured range. If sandbox setup fails, the sandbox cannot be completed, so the pod stays in ContainerCreating and the events show FailedCreatePodSandBox.\n\nTwo facts make this node-local. Allocation state lives on that node's filesystem, so each node's range is independent of the others. Allocation is loosely round-robin within the range, so a range that is full on one node does not free addresses on another. Here node-07 has 254 entries named as IP addresses but runs only 61 pods, a gap of 193 that is a lead, not proof. One possible source is sandboxes that failed or were torn down without releasing their address. Other causes, such as reservations held by pending or terminating pods, must be ruled out too. This link between the leak and the stuck pods is an inference from these mechanisms and should be confirmed on the node.\n\nTo confirm, list the pods on node-07, describe one stuck pod to read its sandbox events and the CNI error, and read the network name and the data directory setting from the node's CNI network configuration; do not assume a path. Count only the entries named as IP addresses, ignoring other bookkeeping files in that directory (an operational assumption to check against the deployed plugin version), and compare that count with the pods the runtime reports as holding a sandbox, including pending and terminating ones. Check that pods on the other nodes still start, which points at the node rather than the cluster.\n\nTo recover safely, cordon node-07 so no new pods land there, then drain it so its workloads move. Reconcile each reservation owner against all runtime sandboxes, including pending and terminating ones, and remove only the allocations proven stale, using the deployment's supported procedure. Host-local state persists on local disk, so a reboot does not by itself clear stale reservations; reboot only if a separate diagnosis points to a node fault. Verify allocatable address capacity before uncordoning, then watch a test pod reach Running. Do not flush iptables as a first step, because it does not address the reservation count.\n\nTo prevent, alert on the ratio of reserved addresses to running pods per node, and drain any node that shows an unexplained gap before its range is exhausted.",
+    "commands": [
+      "kubectl get pods -A -o wide --field-selector spec.nodeName=node-07",
+      "kubectl describe pod ledger-sync-6c8d4 -n finance",
+      "ssh node-07 'sudo cat /etc/cni/net.d/*.conflist'",
+      "NET='my-net'; DIR='/data-dir-from-conflist'; ssh node-07 sudo ls -1 $DIR/$NET | grep -cE '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$'",
+      "kubectl cordon node-07",
+      "kubectl drain node-07 --ignore-daemonsets"
+    ],
+    "tags": [
+      "kubernetes",
+      "cni",
+      "ipam",
+      "networking"
+    ],
+    "sources": [
+      {
+        "title": "Network Plugins | Kubernetes",
+        "url": "https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/network-plugins/"
+      },
+      {
+        "title": "host-local IPAM plugin (CNI plugins reference)",
+        "url": "https://www.cni.dev/plugins/current/ipam/host-local/"
+      }
+    ],
+    "flow": {
+      "title": "Node-local reservation exhaustion (to confirm)",
+      "steps": [
+        {
+          "t": "Pods stuck in ContainerCreating",
+          "d": "Only pods on node-07 are stuck, and the events show sandbox creation failures.",
+          "k": "check"
+        },
+        {
+          "t": "Describe a stuck pod for events",
+          "d": "Read the sandbox events and the CNI log, and confirm they report an address allocation failure, not an image pull failure.",
+          "k": "cmd"
+        },
+        {
+          "t": "254 IP entries, 61 pods to check",
+          "d": "Many more IP-named reservations than running pods is a lead; each one must be checked.",
+          "k": "bad"
+        },
+        {
+          "t": "Cordon and drain node-07",
+          "d": "Stop new placements and move the workloads off the node before any cleanup.",
+          "k": "cmd"
+        },
+        {
+          "t": "Clear stale state and uncordon",
+          "d": "Remove only proven-stale entries, verify allocatable capacity, then uncordon.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "K30",
+    "cat": "k8s",
+    "difficulty": "expert",
+    "company": "Yahoo-style",
+    "title": "502s during rolling update before endpoints drain",
+    "scenario": "The mailapi Deployment in namespace mail has 12 replicas, and an ingress controller sends traffic to its pods through a Service. Each rolling update returns a burst of 502 responses for roughly 5 seconds per old pod, and the errors stop once the rollout ends. The container has no preStop hook, terminationGracePeriodSeconds is left at its default of 30 seconds, and the readiness probe checks the health endpoint every 10 seconds. The app's tested drain contract is that on SIGTERM it stops accepting new connections and finishes in-flight requests within at most 25 seconds. In the failing rollouts the ingress kept sending new requests to the terminating pod for about 5 seconds, and in tested conditions endpoint updates propagated in under 10 seconds.",
+    "question": "What is the most likely cause, and which change fixes it without weakening the rollout?",
+    "options": [
+      "Raise maxSurge to 100 percent so old and new pods overlap fully, which removes the window in which the ingress holds a dead endpoint; the 502s point to a capacity shortfall during rollouts rather than a shutdown ordering problem.",
+      "Set terminationGracePeriodSeconds to 5 so terminating pods are killed sooner and the ingress drops them from its routing table earlier, since a long grace period keeps a terminating endpoint in the EndpointSlice.",
+      "Add a liveness probe that fails when the process receives SIGTERM, so kubelet restarts the container and the Service removes the endpoint before the old pod stops serving; liveness probes are what drive endpoint removal.",
+      "Add a preStop hook that sleeps about 10 seconds so SIGTERM is delayed while endpoint updates propagate, and raise terminationGracePeriodSeconds to 40, which includes the sleep and leaves about 30 seconds for the 25 second drain; keep the readiness probe in place."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: maxSurge adds extra new pods during the update, but old pods still terminate and the ingress may still route to them briefly; the misconception is that more capacity hides a shutdown race.",
+      "Wrong: a terminating endpoint stays in the EndpointSlice until the pod is gone, and a 5 second grace period sends SIGKILL earlier and cuts off in-flight requests; the misconception is that a short grace period speeds up removal.",
+      "Wrong: readiness, not liveness, decides whether a pod is ready to receive traffic, and restarting the container on SIGTERM adds churn without fixing the ordering; the misconception is that liveness controls traffic.",
+      "Correct: the preStop sleep delays SIGTERM while endpoint updates propagate, and a 40 second grace period that includes the sleep leaves about 30 seconds for the 25 second drain, which removes the race in tested conditions."
+    ],
+    "explanation": "Pod termination runs two steps that overlap. On the control plane side, the pod is marked terminating. The EndpointSlice controller then records its endpoint with terminating set to true and ready set to false, so it is normally not eligible for new traffic, while serving may stay true for connections that are still draining. Consumers such as ingress controllers apply these updates on their own timing, so their backend list can lag behind for a short time. On the node side, kubelet runs any preStop hook first, then sends SIGTERM to the container's main process, and sends SIGKILL when the grace period ends. The grace period starts when deletion is requested and includes the hook time. The Kubernetes termination-flow tutorial shows this overlap. Its example pairs a 120 second grace period with a 180 second preStop sleep, to show that the hook is cut short at the grace period.\n\nIn this scenario the app stops accepting new connections as soon as SIGTERM arrives, while the ingress was still sending new requests to that pod for about 5 seconds. Those requests fail at the closed listener, and the ingress reports 502. The likely window is asynchronous propagation between the endpoint change and the ingress backend list, or ingress-specific connection handling; this must be confirmed from ingress logs or observed backend state, not assumed. The errors stop after the rollout because no pod is shutting down then. The default grace period of 30 seconds is not the cause on its own: the failure comes from the process stopping intake before the ingress has stopped sending to it.\n\nTo confirm, read the EndpointSlice for the Service and look for endpoints with terminating set to true and ready set to false. Check the ingress controller logs for 502 lines at the same timestamps. Check the grace period on the Deployment, where an empty value means the default of 30 seconds applies. Describe one old pod to see its termination events, and line up the 502 timestamps with the rollout timestamps.\n\nTo fix safely, add a preStop hook that sleeps about 10 seconds, so SIGTERM is delayed while endpoint updates propagate. The sleep only delays SIGTERM; it does not by itself guarantee graceful completion. Set terminationGracePeriodSeconds to 40, which includes the 10 second hook and leaves about 30 seconds after it for the app's 25 second drain. Keep the readiness probe, so new pods receive traffic only when healthy. Qualify the change only with a load-tested rolling update in staging that shows no 502s beyond the baseline.\n\nTo prevent, make the app stop accepting new work only after the sleep, test rollouts under load in staging, and alert on 502s that line up with deployment events.",
+    "commands": [
+      "kubectl get endpointslices -n mail -l kubernetes.io/service-name=mailapi -o yaml",
+      "kubectl get deploy mailapi -n mail -o jsonpath='{.spec.template.spec.terminationGracePeriodSeconds}'",
+      "kubectl logs -n ingress deploy/ingress-controller --since=30m | grep -c ' 502 '",
+      "kubectl describe pod mailapi-7c9f8d6b5-x2k4q -n mail",
+      "kubectl edit deployment mailapi -n mail",
+      "kubectl rollout status deployment/mailapi -n mail"
+    ],
+    "tags": [
+      "kubernetes",
+      "rolling-update",
+      "endpoints",
+      "graceful-shutdown"
+    ],
+    "sources": [
+      {
+        "title": "Pod Lifecycle | Kubernetes",
+        "url": "https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/"
+      },
+      {
+        "title": "Explore Termination Behavior for Pods And Their Endpoints | Kubernetes",
+        "url": "https://kubernetes.io/docs/tutorials/services/pods-and-endpoint-termination-flow/"
+      }
+    ],
+    "flow": {
+      "title": "Rollout 502 burst",
+      "steps": [
+        {
+          "t": "502 burst during each rollout",
+          "d": "Errors appear for about 5 seconds per old pod and stop when the rollout ends.",
+          "k": "check"
+        },
+        {
+          "t": "Read endpoints and grace period",
+          "d": "Look for terminating endpoints and check the grace period on the Deployment.",
+          "k": "cmd"
+        },
+        {
+          "t": "Listener closes at SIGTERM, no preStop",
+          "d": "The old pod stops accepting connections while the ingress may still route to it.",
+          "k": "bad"
+        },
+        {
+          "t": "Add preStop sleep and longer grace",
+          "d": "Delay SIGTERM by about 10 seconds, with a 40 second grace period that includes the delay.",
+          "k": "cmd"
+        },
+        {
+          "t": "502s stop during rollouts",
+          "d": "A load-tested rolling update shows no 502s beyond baseline.",
+          "k": "ok"
+        }
+      ]
+    }
   }
 ]);

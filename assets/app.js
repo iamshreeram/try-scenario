@@ -374,6 +374,50 @@
       });
   }
 
+  // Keeps only sources that are usable as links: non-blank title, parseable url, https: scheme only.
+  // Anything else is dropped silently, so a bad entry can never produce an anchor.
+  function safeSources(q) {
+    var list = Array.isArray(q.sources) ? q.sources : [];
+    var out = [];
+    list.forEach(function (s) {
+      if (!s || typeof s !== 'object') return;
+      if (typeof s.title !== 'string' || s.title.trim().length === 0) return;
+      if (typeof s.url !== 'string') return;
+      try {
+        if (new URL(s.url).protocol !== 'https:') return;
+      } catch (e) {
+        return;
+      }
+      out.push({ title: s.title, href: s.url });
+    });
+    return out.slice(0, 3);
+  }
+
+  function renderSources(q, entry) {
+    var slot = byId('sources-slot');
+    clear(slot);
+    if (!entry) return;
+    var items = safeSources(q);
+    if (!items.length) return;
+    var box = el('div', { className: 'sources', 'data-testid': 'sources' });
+    box.appendChild(el('h4', { className: 'sources-title' }, 'Inspired by public sources'));
+    box.appendChild(el('p', { className: 'sources-note' },
+      'Scenarios are original; links are public references, not interview questions.'));
+    var ul = el('ul', { className: 'sources-list' });
+    items.forEach(function (s) {
+      var li = el('li', { className: 'sources-item' });
+      li.appendChild(el('a', {
+        href: s.href,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        'data-testid': 'source-link',
+      }, s.title));
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+    slot.appendChild(box);
+  }
+
   function copyText(text, btn) {
     try {
       var nav = window.navigator;
@@ -449,6 +493,7 @@
     renderOptions(q, entry);
     renderVerdict(q, entry);
     renderExplanation(q, entry);
+    renderSources(q, entry);
     renderCommands(q, entry);
     renderDiagram(q, entry);
     renderNav(list, idx);

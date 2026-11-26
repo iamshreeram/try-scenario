@@ -1458,5 +1458,834 @@
         }
       ]
     }
+  },
+  {
+    "id": "L21",
+    "cat": "linux",
+    "difficulty": "hard",
+    "company": "Yahoo-style",
+    "title": "Relay refuses new connections at night",
+    "scenario": "A pool of SMTP relays sits behind a TCP load balancer. From about 23:00 each night, roughly one in five new connections is refused or never gets a response, and service recovers by morning. Each relay logs kernel messages saying the connection tracking table is full. sysctl net.netfilter.nf_conntrack_count reads 262139 and net.netfilter.nf_conntrack_max reads 262144. Most entries belong to idle sessions from clients that vanished without a FIN, and net.netfilter.nf_conntrack_tcp_timeout_established still has its default of 432000 seconds.",
+    "question": "What is the most likely cause, and what is the safest first step?",
+    "options": [
+      "The NIC drops packets under load at night, so the fix is to enlarge the ring buffers and disable GRO on every relay in the pool and retune its IRQ affinity.",
+      "The conntrack table is full of idle flows, so compare count with max, then trim the idle timeout or raise the limit in measured steps.",
+      "The mail daemon hit its file descriptor limit, so the fix is to raise ulimit -n for the service and restart all relays at once, without draining live sessions first.",
+      "A SYN flood fills the backlog at night, so the fix is to disable SYN cookies on the relays and block the whole client subnet immediately."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: the counters point at a full connection tracking table, not at NIC drops. Blaming the hardware without reading nf_conntrack_count is the misconception.",
+      "Correct: count sitting at max, with the kernel's table-full messages, points at conntrack. Idle entries can be held for up to 5 days by default, so measure first, then trim timeouts and raise the limit with a memory check.",
+      "Wrong: the descriptor limit is per process and shows as EMFILE errors, not as conntrack messages. Restarting every relay also drops live sessions, which is the misconception to avoid.",
+      "Wrong: the scenario shows table occupancy, not a half-open SYN backlog. Turning off SYN cookies weakens flood protection and frees no conntrack entries, which is the misconception."
+    ],
+    "explanation": "Linux netfilter keeps a connection tracking entry for each flow that NAT and stateful firewall rules need. The table has a fixed ceiling set by nf_conntrack_max, and the kernel counts live entries in nf_conntrack_count. When the count reaches the ceiling, the kernel cannot create state for a new flow, so new connections are dropped and the kernel logs messages about the table being full. Established TCP entries stay until the protocol timeout expires, and the default for established TCP is 432000 seconds, which is 5 days. A client that vanished without a FIN leaves an idle entry that lingers for days, so the table fills gradually and the nightly batch of new connections pushes it over the ceiling.\n\nTo confirm, compare the two values with sysctl net.netfilter.nf_conntrack_count net.netfilter.nf_conntrack_max. A count within a few entries of max is the signature. Then run conntrack -S from conntrack-tools, and check whether the drop and insert_failed counters grow across two samples taken a minute apart. Check the idle policy with sysctl net.netfilter.nf_conntrack_tcp_timeout_established. Read the NIC counters with ethtool -S only after the conntrack evidence, so the hardware is not blamed without data.\n\nTo fix it in steps, first confirm memory headroom with free -m, because each tracked entry costs kernel memory. Raise nf_conntrack_max in one step with sysctl -w, then persist it in a file under /etc/sysctl.d. If idle entries are the real waste, consider a lower established timeout, but only after checking the application's keepalive interval, since a timeout shorter than a legitimate idle period breaks long sessions. Do not disable connection tracking on the relays, because NAT and stateful rules depend on it.\n\nTo prevent recurrence, graph count against max on every relay, alert at 80 percent of the ceiling, and review the timeout whenever the client keepalive setting changes.",
+    "commands": [
+      "sysctl net.netfilter.nf_conntrack_count net.netfilter.nf_conntrack_max",
+      "conntrack -S",
+      "sysctl net.netfilter.nf_conntrack_tcp_timeout_established",
+      "free -m",
+      "sudo sysctl -w net.netfilter.nf_conntrack_max=524288",
+      "echo 'net.netfilter.nf_conntrack_max = 524288' | sudo tee /etc/sysctl.d/90-conntrack.conf"
+    ],
+    "tags": [
+      "linux",
+      "netfilter",
+      "conntrack",
+      "networking",
+      "nat"
+    ],
+    "flow": {
+      "title": "Conntrack table full at night",
+      "steps": [
+        {
+          "t": "Relays refuse about one in five new connections",
+          "d": "Refusals cluster in the 23:00 window and recover by morning.",
+          "k": "check"
+        },
+        {
+          "t": "sysctl: count 262139, max 262144",
+          "d": "The table is at its ceiling, so new flows have no state slot.",
+          "k": "cmd"
+        },
+        {
+          "t": "conntrack -S: drop counters rising",
+          "d": "Growing drop and insert_failed counts confirm new flows are refused.",
+          "k": "cmd"
+        },
+        {
+          "t": "Blame the NIC ring buffers first",
+          "d": "NIC tuning does not free conntrack slots, so the symptom persists.",
+          "k": "bad"
+        },
+        {
+          "t": "Check established timeout: 432000 s",
+          "d": "Idle entries from vanished clients hold a slot for five days.",
+          "k": "cmd"
+        },
+        {
+          "t": "Raise max in one measured step",
+          "d": "Check free memory, set the new max live, then persist it in sysctl.d.",
+          "k": "cmd"
+        },
+        {
+          "t": "Count stays below max through the night",
+          "d": "Drops stop and the counters stop growing across the next nightly peak.",
+          "k": "ok"
+        }
+      ]
+    },
+    "sources": [
+      {
+        "title": "Netfilter Conntrack Sysfs variables \u2014 The Linux Kernel documentation",
+        "url": "https://www.kernel.org/doc/html/latest/networking/nf_conntrack-sysctl.html"
+      }
+    ]
+  },
+  {
+    "id": "L22",
+    "cat": "linux",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "ENOSPC while df shows free space",
+    "scenario": "An ingest node for a device-telemetry fleet fails uploads with No space left on device, yet df -h /var/lib/telemetry shows 43 percent used and 110G available on a 200G ext4 volume. The producer writes one small file per device event into a spool directory, and the node has run for seven months with no cleanup job. The ingest log shows ENOSPC on every new file create, but writes to files that already exist still succeed.",
+    "question": "Which explanation accounts for the errors, and what is the correct fix?",
+    "options": [
+      "The reserved five percent for root is full, so raising the reserve with tune2fs -m 10 on the volume is the correct fix.",
+      "The ext4 journal is corrupted and makes the disk look full, so the correct fix is an offline fsck of the whole data volume.",
+      "The upload client exceeded its quota setting, so the correct fix is to restart the client after raising its quota value in the config.",
+      "The spool has used every inode on the volume, so df -i shows zero free; the fix is to batch the producer's output, then clean up the spool only after uploads are verified."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: the reserve only applies to blocks, and the scenario shows 110G available. Raising the reserve would also hide the producer that is creating the files.",
+      "Wrong: nothing in the scenario points to journal damage, and df reports free blocks correctly. An offline fsck is the misconception here, because it risks the data it is meant to protect.",
+      "Wrong: the scenario gives no quota, and the failure is an inode count, not a quota. Restarting the client frees no inodes, which is the misconception.",
+      "Correct: ENOSPC is returned when either blocks or inodes run out. df -i shows the inode table is full, so batching the producer and cleaning up only after verification removes the real cause."
+    ],
+    "explanation": "A filesystem has two separate budgets. Data blocks hold file contents, and inodes hold file metadata. Every file, directory and symlink consumes one inode, and the total is fixed when the filesystem is created. The kernel reports ENOSPC, No space left on device, when either budget runs out. The statfs system call returns separate counters for blocks and inodes, which is why the two can run out independently of each other.\n\nThe df command shows block usage by default, so a volume can look half empty while every inode is taken. Running df -i switches the output to inode counts, and IFree of zero is the signature of this failure. Here the producer writes one tiny file per device event, so a few million small files consume the inode table long before the 200G of blocks are used.\n\nTo confirm, run df -h and df -i on the same mount point and compare the two. Read the inode total with tune2fs -l on the device. Then find where the files live with a count per directory, which shows the producer's spool. Do not delete anything yet, because the spool may hold events that have not been uploaded.\n\nTo fix it in order, first slow or pause the producer if ingest is still failing, which protects the node. Change the producer to append events into batch files, so one file holds many events. Confirm the uploads for the old files, then remove them in batches, and keep a manifest so you can show nothing was lost. The inode count of an existing ext4 filesystem is set when it is created, so a lasting increase usually means a larger or re-created filesystem, which is a planned migration rather than an emergency step.\n\nTo prevent recurrence, alert on inode use as well as block use, for example at 80 percent of IUse, and treat one-file-per-event spool layouts as a design review item.",
+    "commands": [
+      "df -h /var/lib/telemetry",
+      "df -i /var/lib/telemetry",
+      "sudo tune2fs -l /dev/sdb1 | grep -i 'inode count'",
+      "sudo find /var/lib/telemetry/spool -xdev -type f -printf '%h\\n' | sort | uniq -c | sort -rn | head -5"
+    ],
+    "tags": [
+      "linux",
+      "filesystems",
+      "inodes",
+      "ext4",
+      "storage"
+    ],
+    "flow": {
+      "title": "Inode exhaustion with free blocks",
+      "steps": [
+        {
+          "t": "Uploads fail with No space left on device",
+          "d": "ENOSPC appears on new file creates, while writes to existing files still succeed.",
+          "k": "check"
+        },
+        {
+          "t": "df -h shows 43 percent used",
+          "d": "Block usage looks healthy, so the block view alone hides the cause.",
+          "k": "cmd"
+        },
+        {
+          "t": "df -i shows IFree 0",
+          "d": "The inode table is full, which also returns ENOSPC.",
+          "k": "cmd"
+        },
+        {
+          "t": "Raise the root reserve with tune2fs -m",
+          "d": "Reserved blocks do not explain a volume with 110G of free blocks.",
+          "k": "bad"
+        },
+        {
+          "t": "Count files per spool directory",
+          "d": "One producer directory holds millions of single-event files.",
+          "k": "cmd"
+        },
+        {
+          "t": "Batch the producer, verify uploads, archive",
+          "d": "Stop the growth first, then remove old files only after confirming uploads.",
+          "k": "cmd"
+        },
+        {
+          "t": "IUse falls and new files create again",
+          "d": "Inode use drops and uploads succeed over the next ingest cycles.",
+          "k": "ok"
+        }
+      ]
+    },
+    "sources": [
+      {
+        "title": "df(1) - Linux manual page",
+        "url": "https://man7.org/linux/man-pages/man1/df.1.html"
+      },
+      {
+        "title": "statfs(2) - Linux manual page",
+        "url": "https://man7.org/linux/man-pages/man2/statfs.2.html"
+      }
+    ]
+  },
+  {
+    "id": "L23",
+    "cat": "linux",
+    "difficulty": "expert",
+    "company": "Walmart-style",
+    "title": "Proxy outbound connects fail at peak",
+    "scenario": "A store-edge API proxy calls a pricing service on port 8443 and opens about 600 new outbound connections per second at the peak of a retail sale, with no keepalive pooling. Around the peak, connect() fails with Cannot assign requested address, but the pricing service is healthy. ss -s shows about 27400 sockets in TIME-WAIT, and sysctl net.ipv4.ip_local_port_range reads 32768 60999. The pricing service's own logs show no errors.",
+    "question": "What is the most likely cause, and what is the safest first change?",
+    "options": [
+      "Closed connections sit in TIME-WAIT and exhaust the ephemeral ports to one destination, so pool and reuse keepalive connections first, and widen ip_local_port_range only as a bounded step.",
+      "The proxy needs larger socket buffers, so the fix is to double the tcp_rmem and tcp_wmem maximums on every node in the store fleet.",
+      "The pricing service stopped listening on 8443, so the fix is to restart it and then retry the failed connections from the proxy.",
+      "Reverse path filtering drops the return packets, so the fix is to set net.ipv4.conf.all.rp_filter to 0 on the proxy and reboot it during the next window, then confirm connect errors stop across every store-edge proxy node."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: each outbound connection needs a free local port for its destination, and sockets in TIME-WAIT keep theirs for about 60 seconds. At 600 connects per second, the 28232 ports in the range run short, so pooling cuts churn and a bounded range change adds headroom.",
+      "Wrong: socket buffer sizes control throughput and memory per connection. They do not allocate ephemeral ports, so raising them leaves the connect error unchanged, which is the misconception.",
+      "Wrong: a stopped listener returns connection refused, and the scenario says the pricing service is healthy. Blaming the server for a client-side port error is the misconception.",
+      "Wrong: reverse path filtering affects inbound packets, and the connect error comes from the local port table before any reply arrives. Disabling it would be an unsafe change with no effect on the error."
+    ],
+    "explanation": "A TCP connection is identified by four values: source address, source port, destination address and destination port. When a client opens a connection, the kernel picks a free ephemeral source port from ip_local_port_range. The default range runs from 32768 to 60999, which is 28232 ports for one local address. When no port is free for the chosen destination, connect() fails with Cannot assign requested address.\n\nPorts are not freed the moment the application closes its socket. The side that closes first enters TIME-WAIT, which keeps the four-value tuple so that late packets are not mistaken for a new connection. On Linux that state lasts a fixed period, commonly 60 seconds. The arithmetic is short: 28232 ports divided by 60 seconds gives about 470 new connections per second to one destination before the pool runs dry. The peak here is about 600, so the pool runs out during the peak and recovers after it.\n\nTo confirm, run ss -s and read the TIME-WAIT count, which here is about 27400 against 28232 ports. Then run ss -tan state time-wait with a destination filter to see the tuples. Check sysctl net.ipv4.ip_local_port_range and net.ipv4.tcp_tw_reuse. Confirm that the errors line up with the peak, and that the pricing service itself is healthy.\n\nTo fix it in steps, the safest first change is to stop the churn. Keep connections alive and pool them in the proxy, so each request reuses an open connection instead of opening a new one. That cuts the rate of new tuples without touching kernel settings. If headroom is still short, widen the range in one bounded step, for example 15000 60999, which gives one even and one odd bound as the kernel documentation recommends. Leave tcp_tw_reuse alone unless a network expert has reviewed it, because the kernel documentation says it should not be changed without expert advice.\n\nTo prevent recurrence, alert on the TIME-WAIT count against the port range, and load test the proxy at the peak request rate before each sale event.",
+    "commands": [
+      "ss -s",
+      "ss -tan state time-wait '( dport = :8443 )'",
+      "sysctl net.ipv4.ip_local_port_range net.ipv4.tcp_tw_reuse",
+      "sudo sysctl -w net.ipv4.ip_local_port_range='15000 60999'"
+    ],
+    "tags": [
+      "linux",
+      "tcp",
+      "ephemeral-ports",
+      "time-wait",
+      "networking"
+    ],
+    "flow": {
+      "title": "Ephemeral port pool exhausted at peak",
+      "steps": [
+        {
+          "t": "connect fails: Cannot assign requested address",
+          "d": "Errors cluster at peak traffic while the pricing service stays healthy.",
+          "k": "check"
+        },
+        {
+          "t": "ss -s: about 27400 TIME-WAIT",
+          "d": "Closed sockets still hold their port tuples to the destination.",
+          "k": "cmd"
+        },
+        {
+          "t": "Port range 32768 to 60999 is 28232 ports",
+          "d": "About 470 connects per second is the ceiling at a 60 second hold.",
+          "k": "cmd"
+        },
+        {
+          "t": "Raise tcp_rmem and tcp_wmem",
+          "d": "Socket buffers do not allocate ports, so the connect error stays.",
+          "k": "bad"
+        },
+        {
+          "t": "Enable keepalive pooling in the proxy",
+          "d": "Reusing connections cuts the rate of new tuples to the pricing service.",
+          "k": "cmd"
+        },
+        {
+          "t": "Widen port range in one bounded step",
+          "d": "Set 15000 60999 with checks, and leave tcp_tw_reuse for expert review.",
+          "k": "cmd"
+        },
+        {
+          "t": "TIME-WAIT stays low, no connect errors",
+          "d": "Port use stays under the range through the next peak event.",
+          "k": "ok"
+        }
+      ]
+    },
+    "sources": [
+      {
+        "title": "IP Sysctl \u2014 The Linux Kernel documentation",
+        "url": "https://www.kernel.org/doc/html/latest/networking/ip-sysctl.html"
+      }
+    ]
+  },
+  {
+    "id": "L24",
+    "cat": "linux",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "API slows with no code change, steal high",
+    "scenario": "A JSON API runs on an 8 vCPU cloud virtual machine. Over three weeks the code path has not changed, but p95 latency rose from 80 ms to 260 ms. vmstat 1 5 shows the st column between 18 and 24, while us and sy look normal. The application's cgroup shows no CPU throttling, and the team's dashboards show no new traffic.",
+    "question": "What is the most likely cause, and what is the right first action?",
+    "options": [
+      "The last release added a garbage collection regression, so roll back the release and tune the heap size of the runtime to restore the old latency, then compare p95 against the previous build on the same hosts.",
+      "Disk I/O wait is inflating latency, so the fix is to move the database to a larger volume tier and add read replicas to the same VM family.",
+      "The hypervisor is withholding CPU from this VM, so steal time rises with no code change; confirm it on every vCPU, then move the workload to another host rather than tuning the app.",
+      "Steal time is the guest's own idle time, so it can be ignored, and the fix is to lower the CPU request for the pod until the scheduler packs it tighter onto the same node pool, with fewer neighbours to compete with."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: a code regression would raise user time, and the scenario shows us and sy normal with no release in three weeks. Blaming the code is the misconception.",
+      "Wrong: iowait is a separate column from st, and the scenario reports no disk waits. Reading steal as disk latency is the misconception.",
+      "Correct: steal counts time a vCPU had work but the hypervisor ran something else, so a rising st with flat code paths points at the host. Confirm on every vCPU, then move the workload instead of tuning the app.",
+      "Wrong: steal is time a vCPU was runnable but not running, and idle time is not counted as steal. Lowering the request does not give the VM more host CPU, which is the misconception."
+    ],
+    "explanation": "On a virtual machine, the guest kernel accounts CPU time in categories such as user, system, idle, iowait and steal. Steal is the time a virtual CPU had work it could run, but the hypervisor ran some other tenant or host task on the physical CPU instead. The guest cannot run during that time, so every request that needs the CPU waits longer, even though the guest code has not changed. The /proc/stat file exposes steal in its cpu lines, and the KVM steal-time structure counts steal in nanoseconds only while the virtual CPU had work to do, so idle time is not reported as steal.\n\nThe pattern in this scenario is the signature: latency rose, the code path is unchanged, user and system time look normal, and st is high. To confirm, run vmstat 1 5 and read the st column, then run mpstat -P ALL 1 5 to see whether steal is high on every vCPU or only on one. Uniform steal across vCPUs points at the host. Also check for throttling with cat /sys/fs/cgroup/cpu.stat, because a cgroup CPU limit is a different cause. Throttling comes from your own quota, while steal comes from the hypervisor, and the two need different fixes.\n\nTo fix it, first measure and record the steal percentage, so you can show the provider the evidence. The safest action on the workload is to move it: replace the instance from its image in another placement, or use the provider's tooling to move the VM to a host with less contention, then re-measure. Do not tune the application to compensate, because the app is not the cause, and a lower CPU request does not give the VM more physical CPU time.\n\nTo prevent recurrence, alert on steal percentage as well as on latency, and treat sustained steal above your agreed threshold as a platform issue to escalate. Consider a larger or dedicated instance type for latency-sensitive services.",
+    "commands": [
+      "vmstat 1 5",
+      "mpstat -P ALL 1 5",
+      "grep '^cpu ' /proc/stat",
+      "cat /sys/fs/cgroup/cpu.stat",
+      "top -bn1 | head -5"
+    ],
+    "tags": [
+      "linux",
+      "virtualization",
+      "cpu",
+      "steal-time",
+      "cloud"
+    ],
+    "flow": {
+      "title": "Steal time from the hypervisor",
+      "steps": [
+        {
+          "t": "p95 rose from 80 ms to 260 ms",
+          "d": "Latency rose with no code change and no new traffic.",
+          "k": "check"
+        },
+        {
+          "t": "vmstat 1 5: st between 18 and 24",
+          "d": "Steal is high while us and sy look normal.",
+          "k": "cmd"
+        },
+        {
+          "t": "cat cpu.stat shows no throttling",
+          "d": "The cgroup limit is not what holds the process back.",
+          "k": "cmd"
+        },
+        {
+          "t": "Roll back and tune the GC heap",
+          "d": "The code path is unchanged, so rolling back changes nothing.",
+          "k": "bad"
+        },
+        {
+          "t": "mpstat -P ALL: steal on every vCPU",
+          "d": "Uniform steal across vCPUs points at the host, not one thread.",
+          "k": "cmd"
+        },
+        {
+          "t": "Move the VM workload to another host",
+          "d": "Replace the instance in another placement, then re-measure steal.",
+          "k": "cmd"
+        },
+        {
+          "t": "st near zero, p95 back near 80 ms",
+          "d": "Latency returns to baseline once the VM gets its full CPU time.",
+          "k": "ok"
+        }
+      ]
+    },
+    "sources": [
+      {
+        "title": "The /proc Filesystem \u2014 The Linux Kernel documentation",
+        "url": "https://www.kernel.org/doc/html/latest/filesystems/proc.html"
+      },
+      {
+        "title": "KVM-specific MSRs \u2014 The Linux Kernel documentation",
+        "url": "https://www.kernel.org/doc/html/latest/virt/kvm/x86/msr.html"
+      }
+    ]
+  },
+  {
+    "id": "L25",
+    "cat": "linux",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "Service hits Too many open files after an hour",
+    "scenario": "A device-gateway service runs as a systemd unit and logs Too many open files (EMFILE) about an hour after each restart, when the connection count climbs under load. An engineer checks ulimit -n in an interactive shell and sees 1048576, so the limit looks fine. cat /proc/PID/limits for the service's main process shows Max open files with a soft limit of 1024 and a hard limit of 524288. The unit file sets no LimitNOFILE.",
+    "question": "Why does the service hit the limit when the shell limit is high, and what is the correct fix?",
+    "options": [
+      "The shell limit is wrong, so the fix is to add ulimit -n 1048576 to /etc/profile and log in again on the host.",
+      "The kernel fs.file-max setting is too low, so raising fs.file-max with sysctl is the correct fix for this one process.",
+      "The service gets its limits from its unit, not from the interactive shell, so it runs with the soft default of 1024; set LimitNOFILE= in a drop-in, then daemon-reload and restart the unit.",
+      "The service runs as root, so the descriptor limit should not apply, and the fix is to confirm that the unit runs as root."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: the interactive shell limit does not apply to a systemd service, so editing a profile changes nothing for it. Assuming the shell and the service share limits is the misconception.",
+      "Wrong: fs.file-max caps descriptors system-wide, and the failure is the per-process soft limit of 1024. Raising the system total leaves this process unchanged, which is the misconception.",
+      "Correct: RLIMIT_NOFILE is set per process, and systemd applies LimitNOFILE= to the executed service. A drop-in changes only this unit, and a restart applies it to the new main process, so the check after the restart is the proof.",
+      "Wrong: root is not exempt from the soft descriptor limit, so the unit still gets 1024 descriptors. Believing root bypasses per-process limits is the misconception."
+    ],
+    "explanation": "Every process has resource limits, and RLIMIT_NOFILE caps how many file descriptors it can hold open. Each limit has a soft value, which the kernel enforces, and a hard value, which the soft value cannot go above. When a process opens more descriptors than its soft limit allows, the call fails with EMFILE, Too many open files. The limit belongs to the process, so whatever starts the process sets it.\n\nAn interactive shell's ulimit -n only changes that shell and the commands started from it. A systemd service is started by the service manager, which applies the unit's LimitNOFILE= setting, or the manager default if the unit sets none. So the shell value tells you nothing about the service. The systemd documentation describes LimitNOFILE= as setting the soft and hard limits for the executed process, with the shell equivalent being ulimit -n. The value can be one number, which sets both, or a soft colon hard pair.\n\nTo confirm, read the running process rather than the shell. Get its PID with systemctl show -p MainPID, then check grep 'Max open files' on the limits file for that PID, and count open descriptors with ls /proc/PID/fd | wc -l. A count that climbs steadily toward the soft limit under load fits the failure. Also run systemctl show -p LimitNOFILE to see what the unit requests.\n\nTo fix it, add a drop-in for this unit only, with sudo systemctl edit device-gateway.service and a [Service] section that sets LimitNOFILE=65536. Then run sudo systemctl daemon-reload and restart the unit in a planned window, because the new limit applies only to the new main process. Verify with the limits file of the new PID. Do not raise fs.file-max as the fix, since that changes the system-wide total and not this process's soft limit.\n\nTo prevent recurrence, put descriptor counts on a dashboard with alerts at 70 percent of the soft limit, and check whether the count grows without bound, which would point to a leak rather than a low limit.",
+    "commands": [
+      "ulimit -n",
+      "systemctl show -p LimitNOFILE device-gateway.service",
+      "grep 'Max open files' /proc/$(systemctl show -p MainPID --value device-gateway.service)/limits",
+      "sudo systemctl edit device-gateway.service",
+      "sudo systemctl daemon-reload && sudo systemctl restart device-gateway.service"
+    ],
+    "tags": [
+      "linux",
+      "systemd",
+      "file-descriptors",
+      "ulimit",
+      "limits"
+    ],
+    "flow": {
+      "title": "Service soft limit 1024 under systemd",
+      "steps": [
+        {
+          "t": "EMFILE after an hour under load",
+          "d": "New connections fail once the service runs out of descriptors.",
+          "k": "check"
+        },
+        {
+          "t": "ulimit -n in the shell shows 1048576",
+          "d": "That value belongs to the login shell, not to the running service.",
+          "k": "cmd"
+        },
+        {
+          "t": "Max open files: soft 1024, hard 524288",
+          "d": "The service process has the soft default from its unit, not the shell value.",
+          "k": "cmd"
+        },
+        {
+          "t": "Raise fs.file-max system-wide",
+          "d": "fs.file-max is the system total, so this process's soft limit stays at 1024.",
+          "k": "bad"
+        },
+        {
+          "t": "Add LimitNOFILE=65536 in a drop-in",
+          "d": "The drop-in changes this unit only and leaves other services alone.",
+          "k": "cmd"
+        },
+        {
+          "t": "daemon-reload, then restart the unit",
+          "d": "The restart applies the new limit to the new main process.",
+          "k": "cmd"
+        },
+        {
+          "t": "Open descriptors steady below 65536",
+          "d": "The count stays well under the new limit through several peak hours.",
+          "k": "ok"
+        }
+      ]
+    },
+    "sources": [
+      {
+        "title": "systemd.exec",
+        "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html"
+      }
+    ]
+  },
+  {
+    "id": "L26",
+    "cat": "linux",
+    "difficulty": "hard",
+    "company": "Yahoo-style",
+    "title": "Workers stuck in D state after NFS failover",
+    "scenario": "Fourteen batch workers read a corpus from an NFS export mounted at /mnt/corpus with the options rw,hard,proto=tcp,timeo=600,retrans=2. At 03:12 the NFS server failed over, and the outage lasted about 90 seconds. Afterwards the job made no progress. ps shows fourteen worker processes in state D, and the kernel log repeats messages saying the NFS server is not responding and the client is still trying. A TCP connect to port 2049 succeeds again, but the workers have not resumed.",
+    "question": "Why are the workers stuck, and what is the safest response?",
+    "options": [
+      "Hard mounts retry timed-out NFS requests indefinitely, so workers may sit in D; confirm fresh NFS operations complete and retransmits stop growing, then let pending calls finish before disruptive recovery.",
+      "The workers ran out of memory during failover, so the kernel froze them, and the fix is to raise the memory limit on the job.",
+      "The NFS client cache filled up during the outage, so the fix is to unmount the corpus and remount it with a larger cache size immediately, even while the workers still hold open files, and restart the workers after it.",
+      "The hard option corrupted the corpus during failover, so the fix is to switch the mount to soft and rerun the whole job from the first file after the remount completes, with the new settings and no checksum check."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: a hard mount retries timed-out requests without limit, so workers may show D while they wait on NFS. D alone does not prove a signal would fail, so restore and verify real service first; disruptive recovery is a later step.",
+      "Wrong: the scenario shows no memory pressure or OOM events, and the processes are waiting for NFS I/O, not for memory. Blaming memory is the misconception.",
+      "Wrong: the NFS client cache is not what makes a process wait on a server. Unmounting while processes hold open files fails or hangs, so the remedy would make the outage worse, which is the misconception.",
+      "Wrong: the hard option retries and does not corrupt data, while soft is the setting that can cause silent corruption on writes. Switching to soft mid-job and rerunning is the misconception."
+    ],
+    "explanation": "NFS is a network filesystem: a read or write is a request to the server, and the client kernel waits for the reply. The mount option that decides what happens when the server stops answering is hard or soft. With the hard option, which is also the default when no recovery option is given, the client retries timed-out requests and does not give up on its own, so the calling process waits until the server responds or the mount is changed. That is the intended behaviour for data integrity, because a request is not silently dropped.\n\nWith soft or softerr, the client gives up after the number of retransmissions set by retrans and returns an error to the application. For soft that error is EIO, and for softerr it is ETIMEDOUT. The nfs man page warns that a soft timeout can cause silent data corruption, because an application may not check the error and may treat a failed write as complete. So soft trades integrity for responsiveness, which makes it the wrong default for a corpus job that must read every file exactly.\n\nIn this incident the outage lasted about 90 seconds, and the hard setting meant the workers kept retrying through it. While it waits, a worker may show state D in ps, which means it is in a kernel wait on NFS. Whether a signal can end such a wait depends on the specific kernel path, so D alone does not prove that SIGKILL would be ineffective. The first step is therefore to restore the server path, not to escalate to kills or unmounts.\n\nTo confirm, run findmnt on the mount point to read the live options, and nfsstat -m for the client view of the mount. Check TCP reachability with nc -zv to port 2049, but treat that only as reachability. An ordinary read of a file on the mount may be served from the client cache, so it proves nothing about server health. Look instead for fresh server operations: kernel log lines saying the server is not responding and then OK, per-mount timeout and retransmit counters from nfsiostat or the mount entry in /proc/self/mountstats that stop growing, and a fresh uncached operation such as creating and removing a small probe file in a scratch directory on the export. Run any such access in an isolated diagnostic process under timeout -k 5 10, which sends TERM and then KILL. Even so, a process stuck in an unkillable kernel wait cannot be given an absolute userspace deadline, so timeout alone never guarantees a bounded check.\n\nTo fix it safely, restore the NFS server or its failover target, verify fresh service with the probe and with retry counters that have stopped growing, and wait for the workers to leave D. Do not declare recovery because a cached read such as head succeeds. Only if they stay stuck after fresh NFS operations succeed should a disruptive recovery be considered, planned with the job owners. Do not switch the mount to soft as a quick fix. After the job completes, check each output file against its source checksum, because any write interrupted at failover must be verified.\n\nTo prevent recurrence, monitor server reachability and mount response time, plan failover windows with the job owners, and decide whether a read-only corpus could use a different mount strategy.",
+    "commands": [
+      "findmnt -t nfs4 -o TARGET,SOURCE,OPTIONS",
+      "nfsstat -m",
+      "nc -zv nfs-server.corp 2049",
+      "nfsiostat 5 3 /mnt/corpus",
+      "grep -A 40 'mounted on /mnt/corpus' /proc/self/mountstats | head -40",
+      "timeout -k 5 10 sh -c 'touch /mnt/corpus/tmp-probe/p.$$ && rm -f /mnt/corpus/tmp-probe/p.$$'; echo exit=$?",
+      "ps -eo pid,stat,wchan:32,cmd | awk '$2 ~ /^D/'",
+      "sudo dmesg | grep -i nfs | tail -5"
+    ],
+    "tags": [
+      "linux",
+      "nfs",
+      "mounts",
+      "hung-tasks",
+      "storage"
+    ],
+    "flow": {
+      "title": "Hard NFS mount holds workers",
+      "steps": [
+        {
+          "t": "14 workers stop after the 90 s failover",
+          "d": "The job makes no progress even after TCP connects to port 2049 again.",
+          "k": "check"
+        },
+        {
+          "t": "findmnt shows the mount is hard",
+          "d": "A hard mount retries indefinitely, so the client keeps waiting for replies.",
+          "k": "cmd"
+        },
+        {
+          "t": "ps shows 14 processes in state D",
+          "d": "D shows a kernel wait on NFS; it does not prove a signal would fail.",
+          "k": "cmd"
+        },
+        {
+          "t": "Remount soft to fail fast",
+          "d": "Soft returns EIO and risks silent corruption on in-flight writes.",
+          "k": "bad"
+        },
+        {
+          "t": "nc -zv to port 2049 connects",
+          "d": "TCP reachability only; pending NFS requests may still wait or fail.",
+          "k": "cmd"
+        },
+        {
+          "t": "Fresh probe on the mount completes",
+          "d": "A create and remove under timeout -k returns, and retry counters stop growing.",
+          "k": "cmd"
+        },
+        {
+          "t": "D state clears and the job resumes",
+          "d": "Workers leave D state, and checksums match after the job completes.",
+          "k": "ok"
+        }
+      ]
+    },
+    "sources": [
+      {
+        "title": "nfs(5) - Linux manual page",
+        "url": "https://man7.org/linux/man-pages/man5/nfs.5.html"
+      }
+    ]
+  },
+  {
+    "id": "L27",
+    "cat": "linux",
+    "difficulty": "expert",
+    "company": "Walmart-style",
+    "title": "Write latency stalls every 30 seconds",
+    "scenario": "An inventory write service on a 64 GiB host has p99 write latency spikes of 1.5 to 2 seconds that recur about every 30 seconds, regardless of traffic. The host runs vm.dirty_ratio at 20 and vm.dirty_background_ratio at 10, with vm.dirty_bytes and vm.dirty_background_bytes both at 0, so the ratios are in effect. The team computed the effective limits from dirtyable memory of about 47 GiB: roughly 9.4 GiB for forced writeback at dirty_ratio, and roughly 4.7 GiB for background flushing. During spikes, /proc/meminfo Dirty samples reach 9.6 to 11.6 GiB and Writeback rises, vmstat shows processes in I/O wait, and stalled writer stacks show balance_dirty_pages. Swap-in and swap-out counters stay at zero.",
+    "question": "What is the most likely cause of the stalls, and what is the safest first change?",
+    "options": [
+      "Swap is thrashing because swappiness is set too high on the inventory hosts, so the fix is to set vm.swappiness to 0 on every host immediately and restart the inventory writers.",
+      "The kernel is compacting memory to build huge pages, so the fix is to disable transparent huge pages on the host and reboot it in the next maintenance window.",
+      "The RAID controller write cache is full, so the fix is to replace the battery backup unit on the controller and rebuild the array before the next peak.",
+      "Dirty data crossed dirty_ratio, so writers flush synchronously; verify the limit, then trial a lower background threshold if storage keeps up."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: the scenario shows zero swap-in and swap-out, so swap is not involved. Reaching for swappiness is the misconception here.",
+      "Wrong: compaction shows up as allocation stalls, but the stalled stacks show balance_dirty_pages, which is writer throttling on dirty data. Disabling THP is the misconception in this case.",
+      "Wrong: no controller or battery signal appears in the scenario, and dirty pages are a host page cache state, not a controller queue. Replacing hardware without evidence is the misconception.",
+      "Correct: Dirty samples passed the computed dirty_ratio limit, so writers were forced to flush and stalled. A lower background threshold starts flushing earlier, but it helps only if storage can keep up, so it is a staged experiment, not a guaranteed cure."
+    ],
+    "explanation": "When an application writes a file, the kernel usually copies the data into the page cache and marks those pages dirty. The write call returns quickly, and background flusher threads write the dirty pages to disk later. Two thresholds control this. The background ratio sets the level, as a percentage of available memory, at which flusher threads start writing dirty data out. The dirty ratio is a higher level. Once dirty data passes it, a process that is generating writes must start writeback itself, so that writer stalls until the level drops.\n\nThe effective limits come from dirtyable memory, the free plus reclaimable pages the kernel can use for file data, rather than from total RAM. In this scenario the team measured about 47 GiB of dirtyable memory. With vm.dirty_bytes and vm.dirty_background_bytes at 0, the ratios are in effect: dirty_ratio 20 gives a forced-writeback limit of about 9.4 GiB, and dirty_background_ratio 10 gives a background start point of about 4.7 GiB. Dirty samples of 9.6 to 11.6 GiB are above the forced limit, so writers that generate writes are made to flush themselves, and their stacks show balance_dirty_pages. The stall repeats each time dirty data climbs back over the limit. Large batches also mean the device sees long bursts of writes, which queue every other write behind them.\n\nTo confirm, read grep -E 'Dirty|Writeback' on /proc/meminfo in a loop during a spike, read the sysctl values including the byte settings, and check vmstat 1 10 for blocked processes and wa. Use iostat -x 1 5 for device utilisation and await, and sample the stalled stacks for balance_dirty_pages. If the stalls line up with Dirty samples above the computed forced limit, the cause is confirmed. Swap counters at zero rule out swap.\n\nTo fix it in steps, first measure what the storage can sustain. If device throughput is below the write rate, a lower background threshold only starts the same backlog earlier. If storage keeps up, trial a lower threshold on one host, for example vm.dirty_background_bytes at 1073741824 (1 GiB) in place of the ratio, since the byte form replaces the ratio and the two are not set together. Watch the spike pattern for a full day before changing other hosts, then persist the value in a file under /etc/sysctl.d once it is proven. The benefit depends on the storage, so this is not a guaranteed cure.\n\nTo prevent recurrence, graph Dirty against the limits computed from dirtyable memory, and alert when Dirty stays near the forced-writeback limit for several minutes.",
+    "commands": [
+      "grep -E 'Dirty|Writeback:' /proc/meminfo",
+      "sysctl vm.dirty_ratio vm.dirty_background_ratio vm.dirty_bytes vm.dirty_background_bytes",
+      "vmstat 1 10",
+      "iostat -x 1 5",
+      "sudo sysctl -w vm.dirty_background_bytes=1073741824"
+    ],
+    "tags": [
+      "linux",
+      "memory",
+      "writeback",
+      "page-cache",
+      "latency"
+    ],
+    "flow": {
+      "title": "Dirty page writeback stalls writers",
+      "steps": [
+        {
+          "t": "Write p99 spikes 1.5 to 2 s every 30 s",
+          "d": "Stalls recur on a fixed cycle, independent of traffic peaks.",
+          "k": "check"
+        },
+        {
+          "t": "meminfo: Dirty samples up to 11.6 GiB",
+          "d": "Dirty samples pass the computed dirty_ratio limit of about 9.4 GiB.",
+          "k": "cmd"
+        },
+        {
+          "t": "vmstat 1 10 shows wa and blocked tasks",
+          "d": "Processes sit in I/O wait while the flush drains dirty pages.",
+          "k": "cmd"
+        },
+        {
+          "t": "Lower swappiness to 0",
+          "d": "Swap counters are zero, so swap is not what stalls the writers.",
+          "k": "bad"
+        },
+        {
+          "t": "Trial background limit if storage keeps up",
+          "d": "Check device throughput first, then try 1 GiB on one host.",
+          "k": "cmd"
+        },
+        {
+          "t": "Stalls gone; Dirty stays below the limit",
+          "d": "Writer latency stays flat across several 30 second cycles.",
+          "k": "ok"
+        }
+      ]
+    },
+    "sources": [
+      {
+        "title": "Documentation for /proc/sys/vm/ \u2014 The Linux Kernel documentation",
+        "url": "https://www.kernel.org/doc/html/latest/admin-guide/sysctl/vm.html"
+      }
+    ]
+  },
+  {
+    "id": "L28",
+    "cat": "linux",
+    "difficulty": "expert",
+    "company": "Yahoo-style",
+    "title": "Shard memory access slow after restart",
+    "scenario": "Query workers for search shard 7 run on a two-socket host with NUMA nodes 0 and 1. After a restart, p99 query latency rose by about 35 percent, while CPU load and network traffic stayed flat. vmstat shows no swap activity. numastat -p for the shard process reports about 14.2 GiB of its memory on node 0 and about 0.3 GiB on node 1. The index loader ran on node 0 cores at startup, and a launch script pins the query workers to node 1 cores.",
+    "question": "Why is the shard slower after the restart, and what is the safest fix?",
+    "options": [
+      "The host is swapping to node 1 under load, so the fix is to add swap space on node 1 and raise vm.swappiness to 60.",
+      "The index was loaded on node 0, so its pages sit there, while query workers on node 1 read it across the interconnect; pin workers and memory to one node, or restart the loader on node 1 in a controlled rollout.",
+      "The host has hyperthreading enabled, so sibling threads share caches, and the fix is to disable SMT on every shard server and reboot the whole fleet at once.",
+      "The NIC interrupts are pinned to node 0, so the network softirqs compete with the loader, and the fix is to move every IRQ queue's affinity to node 1 across the whole fleet at once and to retune the NIC ring sizes on every host."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: vmstat shows no swap activity, and the symptom is where memory is placed across nodes, not swap pressure. Adding swap misreads a locality problem as a capacity problem.",
+      "Correct: with local allocation, pages go to the node where the allocating thread ran, so the loader placed the index on node 0. Workers on node 1 reach it across the interconnect, which is slower, and binding workers and memory to one node removes that cross-node path.",
+      "Wrong: SMT shares core resources between sibling threads, but it does not decide which NUMA node holds the index. Disabling SMT across the fleet is the misconception, and it would also cut capacity.",
+      "Wrong: the network stayed flat, and interrupt placement does not move the index pages. A fleet-wide IRQ change touches a different subsystem from the one showing the symptom, which is the misconception."
+    ],
+    "explanation": "A NUMA host has several memory nodes, and each CPU socket has local memory that it reaches quickly. Memory on another node is still reachable, but the access crosses the interconnect between sockets and takes longer. A thread that repeatedly reads remote pages therefore sees higher latency, with the same CPU and network load. Under Linux's default policy during normal running, a page is allocated on the node where the allocating thread is running, and falls back to another node only when the local one cannot satisfy the request. So where the data lands depends on which thread first touches it.\n\nIn this incident the index loader ran on node 0 cores and touched the index, so most of the memory sits on node 0. The query workers were later pinned to node 1 cores, so each lookup reads across the interconnect. numastat -p for the shard process shows the split: about 14.2 GiB on node 0 and about 0.3 GiB on node 1. The numa_hit, numa_miss and numa_foreign counters in system numastat count allocations, not reads, so they help spot allocation drift but not the read path. The per-process layout is the key evidence here.\n\nTo confirm, run numactl --hardware to see the nodes, the CPUs on each node and the distance table, and lscpu for the NUMA topology. Use numastat -p with the shard PID to see the memory split, and taskset -pc PID to see the CPU affinity of the process. A large share of the memory on a node the workers never run on confirms the mismatch.\n\nTo fix it, the safest route is to bind the workers and their memory to the same node, using numactl --cpunodebind and --membind in the launch script, and to verify with numastat -p after a restart. The alternative is to restart the loader while pinned to node 1, so the index is first touched there. Either change means a controlled restart of one shard at a time, with latency measured before and after. Interleaving pages across nodes is another option for a shared index, but it changes the latency profile for every thread, so test it first.\n\nTo prevent recurrence, record each shard's node placement in the launch configuration, and add a post-restart check that numastat -p shows the expected node split before the shard takes traffic.",
+    "commands": [
+      "numactl --hardware",
+      "lscpu | grep -i numa",
+      "numastat -p 4312",
+      "taskset -pc 4312",
+      "sudo numactl --cpunodebind=1 --membind=1 ./index-server --shard 7"
+    ],
+    "tags": [
+      "linux",
+      "numa",
+      "memory",
+      "latency",
+      "performance"
+    ],
+    "flow": {
+      "title": "Index pages on the wrong NUMA node",
+      "steps": [
+        {
+          "t": "Shard 7 p99 up about 35 percent",
+          "d": "Latency rose after a restart while CPU, network and swap stayed flat.",
+          "k": "check"
+        },
+        {
+          "t": "numastat -p: 14.2 GiB on node 0",
+          "d": "Most of the index sits on node 0, away from the workers.",
+          "k": "cmd"
+        },
+        {
+          "t": "taskset shows workers on node 1 CPUs",
+          "d": "The query threads run on node 1 and read the index across the interconnect.",
+          "k": "cmd"
+        },
+        {
+          "t": "Add swap and raise swappiness",
+          "d": "No swap activity is reported, so swap does not explain the slowdown.",
+          "k": "bad"
+        },
+        {
+          "t": "Bind workers and memory to node 1",
+          "d": "Restart the shard with cpunodebind and membind in one controlled rollout.",
+          "k": "cmd"
+        },
+        {
+          "t": "numastat -p shows index on one node",
+          "d": "Memory placement matches the workers and p99 returns to baseline.",
+          "k": "ok"
+        }
+      ]
+    },
+    "sources": [
+      {
+        "title": "NUMA Memory Policy \u2014 The Linux Kernel documentation",
+        "url": "https://www.kernel.org/doc/html/latest/admin-guide/mm/numa_memory_policy.html"
+      },
+      {
+        "title": "numastat(8) - Linux manual page",
+        "url": "https://man7.org/linux/man-pages/man8/numastat.8.html"
+      }
+    ]
+  },
+  {
+    "id": "L29",
+    "cat": "linux",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "Manual start refused after restart loop",
+    "scenario": "A device-sync service is set to Restart=always with RestartSec=1, StartLimitIntervalSec=30 and StartLimitBurst=5. Its binary reads a configuration file at startup. After a config push removed that file, the application exited with status 1 on every start. Starts at about 0, 1, 2, 3 and 4 seconds all failed, and the attempt near 5 seconds was rejected, so systemctl status now shows failed with Result start-limit-hit. At about 20 seconds an engineer restored the file and ran systemctl start device-sync.service, which failed at once with Start request repeated too quickly.",
+    "question": "Why does the manual start fail immediately, and what is the right sequence?",
+    "options": [
+      "The unit file is corrupt and cannot be parsed, so the fix is to delete the unit, recreate it from a blank template, and reload systemd before any start attempt is made on the host.",
+      "The start limit also covers manual starts, so fix the fault, then run systemctl reset-failed before starting again; a bigger burst only hides the failure.",
+      "The host has run out of process IDs, so the fix is to reboot the machine to clear the process table, then start the unit once by hand with systemctl start and watch the journal.",
+      "Restart=always stops manual starts from working, so the fix is to change Restart to no, wait for a timer to run the unit, and avoid systemctl start entirely on this host."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: the status shows start-limit-hit, not a parse failure, and a blank replacement unit would drop the real settings. Deleting unit files in an incident is the misconception.",
+      "Correct: systemd counts starts in the window, and a manual start counts too. Fix the crash cause first, verify it, then reset-failed clears the counter so the unit can start; raising the burst only hides a fault that repeats. A manual start after the window expires can succeed without it.",
+      "Wrong: the scenario shows a rate limit inside systemd, not process table exhaustion, and rebooting a host is not needed to clear it. Assuming a reboot clears a unit rate limit is the misconception.",
+      "Wrong: Restart= controls automatic restarts, but it does not exempt manual starts from the limit. Changing it to no and waiting for a timer is the misconception, and it leaves the fault in place."
+    ],
+    "explanation": "systemd can restart a service when it exits. Restart= controls automatic restarts, and RestartSec= sets the pause between them. To stop a service from spinning forever, systemd also applies a start rate limit. StartLimitIntervalSec sets the window, and StartLimitBurst sets how many starts are allowed inside it. This unit sets 30 seconds and 5 starts explicitly; the systemd defaults are 10 seconds and 5 starts. Once a unit exceeds the burst within the window, systemd refuses further starts and marks the unit failed with the result start-limit-hit.\n\nThe limit counts every start, including a manual one, not only the restarts that Restart= triggers. Here the automatic restarts used the five allowed starts at about 0, 1, 2, 3 and 4 seconds, and the attempt near 5 seconds was refused. The restore and the manual start at about 20 seconds fell inside the 30 second window, so systemd refused that start with Start request repeated too quickly, even though the file was back. The rate counter is held in memory and is cleared by systemctl reset-failed. A manual start after the 30 seconds have expired can succeed without reset-failed, but inside the window reset-failed is the reliable step. A timer or socket can also start the unit once the window has passed, but waiting it out is not a fix.\n\nTo confirm, run systemctl status device-sync.service and read the Active and Result lines. Then read the journal for the real crash with journalctl -u device-sync.service -n 50 --no-pager, which here shows the application's own exit with status 1 after it failed to read its configuration file. Check the limit settings with systemctl show -p Restart -p RestartUSec -p StartLimitBurst -p StartLimitIntervalUSec device-sync.service, so the window and count are known.\n\nTo fix it in order, restore the configuration file from configuration management, and confirm the fault is gone with a foreground run of the same command, watching for a clean start. Then clear the counter with sudo systemctl reset-failed device-sync.service and start the unit again. Check that it stays active and that the journal shows no new restart attempts. Do not raise StartLimitBurst to hide a crash that repeats on every start, because the loop would then keep consuming resources without ever succeeding.\n\nTo prevent recurrence, make config pushes validate required files before deploy, and review the restart policy of each unit so a fast-failing service does not loop at all.",
+    "commands": [
+      "systemctl status device-sync.service",
+      "journalctl -u device-sync.service -n 50 --no-pager",
+      "systemctl show -p Restart -p RestartUSec -p StartLimitBurst -p StartLimitIntervalUSec device-sync.service",
+      "sudo systemctl reset-failed device-sync.service",
+      "sudo systemctl start device-sync.service && systemctl is-active device-sync.service"
+    ],
+    "tags": [
+      "linux",
+      "systemd",
+      "restart",
+      "rate-limit",
+      "services"
+    ],
+    "flow": {
+      "title": "systemd start-limit-hit after a restart loop",
+      "steps": [
+        {
+          "t": "Unit failed with start-limit-hit",
+          "d": "The restart loop used its burst of 5 starts inside 30 seconds.",
+          "k": "check"
+        },
+        {
+          "t": "journalctl: app cannot read its config",
+          "d": "The application itself exits with status 1 after failing to read its configuration file.",
+          "k": "cmd"
+        },
+        {
+          "t": "Show Restart and StartLimitBurst values",
+          "d": "Restart=always with RestartSec=1 and a 30 second window explains the burst.",
+          "k": "cmd"
+        },
+        {
+          "t": "Raise StartLimitBurst to 100",
+          "d": "A bigger burst hides a crash that repeats on every start.",
+          "k": "bad"
+        },
+        {
+          "t": "Restore config file, verify in foreground",
+          "d": "Fix the fault first, then confirm one clean run of the same command.",
+          "k": "cmd"
+        },
+        {
+          "t": "reset-failed, then start the unit",
+          "d": "reset-failed clears the rate counter so the manual start is allowed.",
+          "k": "cmd"
+        },
+        {
+          "t": "Unit stays active with no new restarts",
+          "d": "The journal shows no repeated start attempts after the fix.",
+          "k": "ok"
+        }
+      ]
+    },
+    "sources": [
+      {
+        "title": "systemd.unit",
+        "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html"
+      }
+    ]
+  },
+  {
+    "id": "L30",
+    "cat": "linux",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "Alert says memory low, but nothing is short",
+    "scenario": "A telemetry aggregator fleet of 64 GiB hosts fires an alert when free memory drops below 5 percent. On one host, free -h shows total 64Gi, used 6.0Gi, free 1.2Gi, buff/cache 56.8Gi and available 56Gi. /proc/meminfo shows Cached at 55.9 GiB and Buffers at 0.9 GiB. Swap is unused, and no OOM kills appear in the kernel log for the last 24 hours.",
+    "question": "Is the host short of memory, and what should change?",
+    "options": [
+      "Yes, the host is out of memory, so add RAM to every node in the pool right away.",
+      "Yes, drop caches every hour with echo 3 into drop_caches on each host to restore free memory.",
+      "No, but enable swap and set vm.swappiness to 100 so the kernel pushes cache out early.",
+      "No: MemAvailable is 56 GiB because most of the 56.8 GiB cache is reclaimable; change the alert to MemAvailable and watch PSI, swap-in and OOM events for real pressure."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: free memory is low by design, since the page cache uses spare RAM, and MemAvailable says 56 GiB is usable. Buying RAM for a MemFree alert is the misconception.",
+      "Wrong: dropping caches frees memory, but it throws away reclaimable cache that reads would reuse. A routine hourly drop is the misconception, and it slows reads.",
+      "Wrong: swap is unused here, and the cache is reclaimable anyway, so more swap or a higher swappiness changes nothing useful. Adding swap to fix a low-free alert is the misconception.",
+      "Correct: MemFree excludes cache, but the kernel's MemAvailable estimate shows 56 GiB usable for new applications without swapping. Alerting on MemAvailable and checking PSI, swap-in and OOM events separates real pressure from normal cache use."
+    ],
+    "explanation": "Linux uses spare RAM as page cache: file data read from disk is kept in memory in case it is needed again. Cached and Buffers therefore grow to fill memory that nothing else is using. The counter MemFree holds only pages that are completely unused, so on a busy host it is naturally small, even when the machine has plenty of memory it could give to a new application. An alert on MemFree therefore reads normal cache use as a shortage.\n\nThe kernel provides MemAvailable for this purpose. It is an estimate of how much memory a new application could take without swapping. It is calculated from MemFree, the reclaimable slab, the file LRU lists that hold cache, and the zone low watermarks, which keep a reserve for the kernel. The estimate accounts for the page cache the system needs to run well, and for slab items that cannot be reclaimed because they are in use. On this host, free -h shows 1.2 GiB free but 56 GiB available, which is the normal state of a cache-heavy host.\n\nTo confirm, read free -h and grep MemTotal, MemFree, MemAvailable and Cached in /proc/meminfo, then do the arithmetic: 56 GiB of 64 GiB available is about 87 percent. Next look for real pressure, which shows up as a falling MemAvailable together with activity in other signals: swap-in and swap-out in vmstat 1 5, memory pressure stalls in /proc/pressure/memory, and OOM kills in the kernel log through journalctl -k. None of these appear here, so there is no shortage.\n\nTo fix it, change the alert to MemAvailable as a percentage of MemTotal, for example below 10 percent for 15 minutes, and add a pressure alert based on PSI. Do not drop caches as a routine, because that discards useful data and makes reads slower until the cache refills. If real pressure appears later, respond with capacity and workload limits rather than cache tricks.\n\nTo prevent recurrence, relabel the dashboard panel so it shows available memory, and document that a low MemFree is expected on these hosts.",
+    "commands": [
+      "free -h",
+      "grep -E 'MemTotal|MemFree|MemAvailable|^Cached' /proc/meminfo",
+      "vmstat 1 5",
+      "cat /proc/pressure/memory",
+      "journalctl -k --since '24 hours ago' | grep -i 'out of memory'"
+    ],
+    "tags": [
+      "linux",
+      "memory",
+      "page-cache",
+      "alerting",
+      "meminfo"
+    ],
+    "flow": {
+      "title": "MemFree alert versus MemAvailable",
+      "steps": [
+        {
+          "t": "Alert fires: free memory below 5 percent",
+          "d": "The alert reads MemFree, which excludes reclaimable page cache.",
+          "k": "check"
+        },
+        {
+          "t": "free -h: 1.2Gi free, 56Gi available",
+          "d": "MemAvailable is the kernel's estimate of memory new apps can use.",
+          "k": "cmd"
+        },
+        {
+          "t": "vmstat 1 5: si and so stay at 0",
+          "d": "No swap-in or swap-out activity means no real memory pressure.",
+          "k": "cmd"
+        },
+        {
+          "t": "Drop caches on a schedule",
+          "d": "Dropping caches discards cache that would be reused and slows reads.",
+          "k": "bad"
+        },
+        {
+          "t": "Check PSI and kernel OOM events",
+          "d": "Stalls and OOM kills would be the real signs of exhaustion; neither appears.",
+          "k": "cmd"
+        },
+        {
+          "t": "Alert uses MemAvailable percent",
+          "d": "Alerts fire only when available memory falls, which marks real pressure.",
+          "k": "ok"
+        }
+      ]
+    },
+    "sources": [
+      {
+        "title": "The /proc Filesystem \u2014 The Linux Kernel documentation",
+        "url": "https://www.kernel.org/doc/html/latest/filesystems/proc.html"
+      }
+    ]
   }
 ]);

@@ -1447,5 +1447,466 @@
         }
       ]
     }
+  },
+  {
+    "id": "N21",
+    "cat": "network",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "Large requests stall through the VPN tunnel",
+    "scenario": "A branch office reaches the billing API in the data centre over a site-to-site VPN, and only large transfers hang. Health checks and small JSON calls succeed, but uploads of 50 KB files stop after the first few packets and clients time out after 30 seconds. From a branch host, ping -M do -s 1200 succeeds (a 1228-byte IP packet) while ping -M do -s 1472 (a 1500-byte IP packet) gets no replies at all. The tunnel adds encapsulation overhead, and an upstream firewall silently drops ICMP type 3 code 4 (fragmentation needed) messages.",
+    "question": "What is the most likely cause of the stall, and what is the safest first fix?",
+    "options": [
+      "The receive window on the billing API hosts is too small for the tunnel's bandwidth-delay product, so senders pause for window updates; raise tcp_rmem and tcp_wmem on the data centre hosts before touching the VPN configuration.",
+      "Encapsulation overhead pushes full-size packets above the tunnel MTU and filtered ICMP fragmentation-needed replies stop TCP shrinking its segments; clamp MSS to the tunnel edge and retest a large transfer.",
+      "Nagle's algorithm holds the final partial segment of each upload until the previous one is acknowledged, so enable TCP_NODELAY on the branch clients and the stall should disappear without any network change at all.",
+      "IPsec anti-replay windows reject large encrypted packets when the two gateway clocks drift apart, so synchronise NTP on both gateways and rekey the tunnel before retrying the uploads from the branch network, and confirm the gateway clock offset with chronyc tracking on each gateway first."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: a small receive window would throttle throughput but would not stop a specific packet size while small packets succeed, and the DF probe result points at the path MTU. The misconception is that every stall is a window problem.",
+      "Correct: the DF probe passes at 1200 bytes and fails at 1472, which characterises the IP path, and filtered ICMP fragmentation-needed replies leave TCP unable to learn the smaller MTU. Clamping MSS to the tunnel's effective MTU, then checking a capture and a new large transfer, is the safe fix.",
+      "Wrong: Nagle delays small writes until earlier data is acknowledged, so it adds latency to many small sends, not a total stop on full-size packets. The misconception is that any stalled TCP transfer is Nagle's fault.",
+      "Wrong: anti-replay checks use sequence numbers per packet and do not depend on packet size, so small requests would fail too. The misconception is that clock skew selectively breaks large packets."
+    ],
+    "explanation": "Path MTU discovery is the process by which a sender learns the largest packet a path can carry without fragmentation. Classical PMTUD relies on ICMP Packet Too Big messages, so if a firewall drops them, a connection can hang as soon as it sends a packet larger than the real limit. A VPN or tunnel makes this worse, because it wraps every packet in extra headers. A full-size packet from a branch host becomes too large for the tunnel, the tunnel cannot pass it, and the only signal back to the sender is an ICMP message that never arrives. This is a black hole: small packets pass and large packets vanish.\n\nTo confirm, probe with the Don't Fragment bit set and bisect the size. A DF ping tests only the IP path: the IPv4 packet size is the ping payload plus 28 bytes (20 for IP, 8 for ICMP), so -s 1200 is a 1228-byte packet and -s 1472 is a 1500-byte packet. Passing at 1200 and failing at 1472 bounds the path MTU somewhere between 1228 and 1500 bytes, and tracepath reports the discovered pmtu. A tcpdump filter on ICMP type 3 code 4 shows whether fragmentation-needed messages arrive at all. If none arrive while large probes fail, the filter is the cause and the sender is not the problem.\n\nThe safest first fix is to make TCP segments fit the tunnel without relying on ICMP. Clamping rewrites the MSS option in SYN segments so that both ends size their segments for the tunnel, and TCP MSS is the MTU minus 40 bytes (20 IP and 20 TCP headers without options), so an effective tunnel MTU of 1420 bytes gives 1380. The --clamp-mss-to-pmtu option uses the gateway's known route MTU and cannot discover a hidden downstream restriction, so do not rely on it. The rules run on the branch tunnel gateway, which forwards the client's traffic into tun0. Apply --set-mss 1380 only after confirming an effective IPv4 path MTU of 1420 bytes with tracepath and the tunnel configuration; for any other confirmed MTU the value is that MTU minus 40. Rewrite MSS in both directions of forwarded tunnel traffic: the rule on -o tun0 covers the client's SYN, and the rule on -i tun0 covers the server's SYN-ACK, which sets the MSS the branch client uses for its upload segments. Verify by capturing both SYN directions, checking that the SYN-ACK the branch client receives advertises MSS 1380 or less, and confirming that a new branch-to-datacentre upload completes while ICMP is still filtered. This helps TCP only; UDP and other protocols without an MSS need a lower interface MTU or fixed sizing. Oversized DF pings may still fail afterwards, because the ICMP filter is unchanged. Opening ICMP type 3 code 4 at the firewall is the cleaner long-term fix, and tcp_mtu_probing can help TCP recover from a black hole, but both come after verifying the path.",
+    "commands": [
+      "ping -M do -s 1200 -c 3 10.20.0.15",
+      "ping -M do -s 1472 -c 3 10.20.0.15",
+      "tracepath -n 10.20.0.15",
+      "sudo tcpdump -ni any 'icmp[0] == 3 and icmp[1] == 4'",
+      "ip link show tun0",
+      "sysctl net.ipv4.tcp_mtu_probing",
+      "sudo iptables -t mangle -A FORWARD -o tun0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1380",
+      "sudo iptables -t mangle -A FORWARD -i tun0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1380",
+      "sudo tcpdump -ni any -v 'tcp[tcpflags] & tcp-syn != 0 and host 10.20.0.15'",
+      "curl -sS -o /dev/null -w 'uploaded=%{size_upload} http=%{http_code}' --upload-file /tmp/sample-50k.bin https://billing.example.internal/upload"
+    ],
+    "tags": ["tcp", "mtu", "vpn", "pmtud", "mss-clamping", "icmp"],
+    "flow": {
+      "title": "Black-holed large packets across the tunnel",
+      "steps": [
+        {"t": "Only large transfers stall on the tunnel", "d": "Health checks pass while uploads hang after the first few packets.", "k": "check"},
+        {"t": "DF pings: 1200 bytes pass, 1472 fail", "d": "A size sweep with the Don't Fragment bit set characterises the IP path, and payload plus 28 bytes gives the packet size.", "k": "cmd"},
+        {"t": "Full-size packets exceed the path MTU", "d": "Encapsulation shrinks the usable MTU, so full-size packets cannot cross the tunnel.", "k": "bad"},
+        {"t": "Fragmentation-needed ICMP is filtered", "d": "The firewall drops ICMP type 3 code 4, so TCP never learns the smaller MTU.", "k": "bad"},
+        {"t": "Clamp MSS at the tunnel edge", "d": "The tunnel gateway rewrites MSS to 1380 on SYN and SYN-ACK in both directions of tun0 traffic, once the 1420 path MTU is confirmed.", "k": "cmd"},
+        {"t": "Uploads complete through the tunnel", "d": "A new branch-to-datacentre upload completes, and the SYN-ACK the branch client receives advertises MSS 1380 or less.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "RFC 4821: Packetization Layer Path MTU Discovery | RFC Editor", "url": "https://www.rfc-editor.org/info/rfc4821/"},
+      {"title": "RFC 4459: MTU and Fragmentation Issues with In-the-Network Tunneling | RFC Editor", "url": "https://www.rfc-editor.org/info/rfc4459/"}
+    ]
+  },
+  {
+    "id": "N22",
+    "cat": "network",
+    "difficulty": "expert",
+    "company": "Apple-style",
+    "title": "Accept queue drops while the SYN queue looks quiet",
+    "scenario": "An order-intake service listens on port 8080 with a backlog of 1024 in its code, yet clients see connect timeouts during a lunchtime peak. On the host, nstat shows TcpExtListenOverflows and TcpExtListenDrops both rising by about 900 per minute, while the number of SYN_RECV sockets from ss stays under 30. The kernel log has no SYN flooding message, and sysctl net.core.somaxconn returns 128. The accept loop is a single thread that makes a synchronous database call for each new connection.",
+    "question": "Which explanation best fits this evidence, and what is the right first step?",
+    "options": [
+      "The SYN queue is overflowing under flood-like load, so the kernel is dropping half-open requests; enable tcp_syncookies, raise tcp_max_syn_backlog and rate-limit SYNs at the load balancer for the port.",
+      "Client-side ephemeral port exhaustion on the load balancer is refusing new connections, so widen net.ipv4.ip_local_port_range on the clients and enable tcp_tw_reuse for outbound sockets.",
+      "The application backlog of 1024 is rejected by listen() as too large, so the call silently falls back to a backlog of 1; lower the code's backlog to 128 and restart the service in a quiet window.",
+      "The accept queue is saturated: the effective backlog is capped at net.core.somaxconn (128), not the 1024 requested, and the single accept thread is too slow to drain it, so the kernel drops inbound SYNs and ACKs. Confirm with the rising nstat counters, find the slow per-connection call, and raise somaxconn only after the accept rate is fixed."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: the SYN_RECV count stays under 30 and the kernel prints no flooding message, so the half-open queue is not the bottleneck. The misconception is treating any dropped handshake as a SYN flood.",
+      "Wrong: ephemeral port exhaustion is a client-side symptom on the machine that opens connections, and the overflow counters here sit on the listening server. The misconception is mixing outbound port pressure with inbound listener drops.",
+      "Wrong: listen() does not fail when the requested backlog exceeds the cap; the kernel silently limits the queue to somaxconn and never drops it to a backlog of 1. The misconception is that an oversized backlog breaks the listener.",
+      "Correct: the overflow counters rise while SYN_RECV stays low, which points at the accept queue. The effective limit is min(1024, 128) = 128, and a thread that runs a database call per connection cannot drain it, so raising somaxconn alone would only hide the slow path."
+    ],
+    "explanation": "A listening TCP socket has two queues. The SYN queue holds half-open requests that have received a SYN and sent a SYN-ACK but are still waiting for the client's final ACK. Once that ACK arrives, the connection moves to the accept queue, where it waits for the application to call accept(). The backlog argument to listen() bounds the accept queue, but Linux also caps it at net.core.somaxconn, so a larger application backlog is silently truncated. Here the code asks for 1024 and the effective limit is 128.\n\nThe evidence points at the accept queue. When it is full, the kernel drops inbound SYNs and ACKs, and TcpExtListenOverflows counts SYNs dropped for that reason. TcpExtListenDrops also rises, because it counts other drops on the listener too. The SYN_RECV count stays under 30 and dmesg has no flooding message, so the half-open queue is not under pressure, and SYN cookies answer a half-open problem that is absent here. The accept loop is the cause: each new connection waits for a synchronous database call, so accept() runs far less often than connections arrive.\n\nTo confirm, watch the nstat counters over an interval, count SYN_RECV sockets, and read the somaxconn value. Then find where the accept loop spends its time, for example with strace on the accept call or by timing the handler. The fix is to move the database work off the accept thread, add workers so accept() is called promptly, and only then raise net.core.somaxconn and the application backlog together. Prevention is an alert on increments of TcpExtListenOverflows and a load test at the peak connection rate.",
+    "commands": [
+      "nstat -az TcpExtListenOverflows TcpExtListenDrops",
+      "ss -ant state syn-recv | wc -l",
+      "ss -lnt '( sport = :8080 )'",
+      "sysctl net.core.somaxconn",
+      "dmesg | grep -i 'syn flooding'"
+    ],
+    "tags": ["tcp", "listen", "accept-queue", "backlog", "somaxconn"],
+    "flow": {
+      "title": "Accept queue overflow on a busy listener",
+      "steps": [
+        {"t": "Clients see connect timeouts at peak", "d": "Handshakes stall for some clients while the service itself shows no errors.", "k": "check"},
+        {"t": "ss shows few SYN_RECV sockets", "d": "The half-open queue is quiet, so the SYN queue is not the bottleneck.", "k": "check"},
+        {"t": "nstat shows ListenOverflows rising", "d": "Completed connections are dropped because the accept queue has no room.", "k": "cmd"},
+        {"t": "Accept loop blocks on a DB call", "d": "The single accept thread is too slow, so the queue never drains at arrival rate.", "k": "bad"},
+        {"t": "Compare somaxconn with app backlog", "d": "The effective backlog is the smaller of the two values, here 128.", "k": "cmd"},
+        {"t": "Accept rate fixed, then queue sized", "d": "Work moves off the accept thread, and the backlog is raised only after the drain rate is fixed.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "listen(2) - Linux manual page", "url": "https://man7.org/linux/man-pages/man2/listen.2.html"},
+      {"title": "SYN packet handling in the wild | Cloudflare Blog", "url": "https://blog.cloudflare.com/syn-packet-handling-in-the-wild/"},
+      {"title": "tcp(7) - Linux manual page", "url": "https://man7.org/linux/man-pages/man7/tcp.7.html"}
+    ]
+  },
+  {
+    "id": "N23",
+    "cat": "network",
+    "difficulty": "expert",
+    "company": "Yahoo-style",
+    "title": "Every small write costs forty milliseconds",
+    "scenario": "A pricing service sends each request to a backend on another rack as two small writes, a 180-byte header and a 40-byte body, and the backend replies with a single small response. Round-trip time on the rack link is 0.4 ms, yet each request takes about 41 ms, and the same payload sent in one write takes 1 ms. A tcpdump capture shows the body segment waiting roughly 40 ms after the header before it leaves the host. The client socket is created without any setsockopt call.",
+    "question": "Which mechanism explains the 40 ms pause, and what is the correct fix?",
+    "options": [
+      "Nagle holds the small body until the header is acknowledged, and the backend's delayed ACK waits for more data before acknowledging, so each request stalls; set TCP_NODELAY on the socket or send header and body in one write.",
+      "The backend's TCP receive window is closed by the small header, so the sender waits for a window update; raise tcp_rmem on the backend and the 40 ms pause should go away.",
+      "A path MTU black hole drops the second segment, so the sender retransmits after a timeout; enable MSS clamping on the rack switch and lower the interface MTU to 1400 on both hosts.",
+      "The pricing service runs a DNS lookup for the backend again before the second write, adding a resolver timeout of about 40 ms on every request, since the write path re-resolves the hostname each time; cache the address with a longer TTL and reuse one resolver."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: Nagle holds the body pending acknowledgment, while the receiver's delayed-ACK timer postpones that acknowledgment, producing approximately one delayed-ACK interval of delay. TCP_NODELAY or a single write removes the wait.",
+      "Wrong: the capture shows the header is accepted and the window is not closed. The misconception is that every stall must be flow control.",
+      "Wrong: a retransmission would appear as a repeated segment in the capture, and the capture shows one copy of each segment that waits. The misconception is that every delay is loss.",
+      "Wrong: the connection is already established and reused, so no name lookup happens between the two writes. The misconception is that a socket write triggers DNS."
+    ],
+    "explanation": "Nagle's rule, from the original proposal, holds back small segments. While unacknowledged data is outstanding, a sender holds a small segment and sends it only when a full-sized segment is available or the outstanding data is acknowledged. Here the header goes out as one small segment and is unacknowledged, so the 40-byte body is held back.\n\nThe receiver's delayed acknowledgment is the second half of the stall. A receiver may acknowledge fewer segments than it receives, waiting briefly for data to piggyback the ACK on. The backend therefore holds the ACK for the header while it waits for the body, and the body is held by the client's Nagle rule until that ACK arrives. Each side waits on the other, and the stall is roughly one delayed-ACK interval, here about 40 ms, which matches the measured 41 ms per request.\n\nTo confirm, capture the packets and check that the body segment is sent only after an ACK from the backend, and use strace to check that the service issues two write calls. The fix is in the application: send header and body together with a single write or writev, or set TCP_NODELAY on the socket so Nagle does not hold the small segment. Verify with the same capture and a timing test. Prevention is to buffer request bytes before sending and to flag small-write patterns in code review.",
+    "commands": [
+      "sudo tcpdump -ni eth0 'tcp and host 10.0.5.20' -c 20",
+      "strace -f -tt -e trace=write,sendto -p 2214",
+      "ss -tin dst 10.0.5.20",
+      "grep -rn 'TCP_NODELAY' /opt/pricing/src"
+    ],
+    "tags": ["tcp", "nagle", "delayed-ack", "tcp-nodelay", "latency"],
+    "flow": {
+      "title": "Nagle and delayed ACK stall a request",
+      "steps": [
+        {"t": "Each request takes about 41 ms", "d": "A 0.4 ms link should give about 1 ms per request, so a fixed stall is present.", "k": "check"},
+        {"t": "strace shows two small writes", "d": "The header and body leave the application as separate write calls.", "k": "cmd"},
+        {"t": "tcpdump shows the body waiting", "d": "The 40-byte segment leaves only after the header is acknowledged, about 40 ms later.", "k": "check"},
+        {"t": "Nagle holds small data while ACK pends", "d": "The sender holds the body because earlier data is unacknowledged.", "k": "bad"},
+        {"t": "Delayed ACK holds the acknowledgment", "d": "The backend waits for more data before acknowledging, so neither side moves.", "k": "bad"},
+        {"t": "Set TCP_NODELAY or send one write", "d": "The socket stops holding small segments, or the header and body go out together.", "k": "cmd"},
+        {"t": "Request time falls to about 1 ms", "d": "The same payload completes in one round trip on the rack link.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "RFC 9293: Transmission Control Protocol (TCP) | RFC Editor", "url": "https://www.rfc-editor.org/info/rfc9293/"},
+      {"title": "RFC 896: Congestion Control in IP/TCP Internetworks | RFC Editor", "url": "https://www.rfc-editor.org/info/rfc896/"}
+    ]
+  },
+  {
+    "id": "N24",
+    "cat": "network",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "Cross-region copy capped near 12 Mbit per second",
+    "scenario": "A nightly backup job copies 4 GB of archive files from a us-east host to an eu-west host over a 1 Gbit/s link with an 85 ms round-trip time. A single stream reaches only about 12 Mbit/s, while parallel copies scale almost linearly. Packet capture shows no retransmissions and a receive window that never grows past 131072 bytes. Sysctl on both hosts reports net.ipv4.tcp_rmem = 4096 87380 131072 and net.ipv4.tcp_window_scaling = 1.",
+    "question": "What limits the single-stream throughput, and what is the safest fix?",
+    "options": [
+      "The link is saturated by the parallel copies, so congestion control is cutting the window; switch the sender to a different congestion control algorithm such as BBR and rerun the single stream.",
+      "The MTU of 1500 splits each window into too many small packets, so raise the interface MTU to 9000 on both hosts; every extra packet in flight per round trip adds throughput, so the single stream should scale with the number of packets the path can carry.",
+      "The receive buffer maximum caps the window at 128 KB, far below the bandwidth-delay product of about 10.6 MB, so throughput is window divided by RTT; raise the tcp_rmem and tcp_wmem maxima and keep window scaling on.",
+      "Nagle's algorithm is delaying the bulk writes, so each chunk waits for ACKs; set TCP_NODELAY on every socket the copy job opens, including the control connection, the retry path, the checksum step and the final verification pass."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: the capture shows no retransmissions, so the path is not signalling loss, and the window stops at the buffer limit before congestion control matters. The misconception is blaming congestion control first.",
+      "Wrong: MTU changes the packet size, not how much data may be unacknowledged, so the per-stream ceiling stays near window divided by RTT. The misconception is treating jumbo frames as a bandwidth multiplier.",
+      "Correct: with a 131072-byte window and an 85 ms RTT, throughput is capped near 12.3 Mbit/s, while the 1 Gbit/s by 85 ms product needs about 10.6 MB in flight. Raising the tcp_rmem and tcp_wmem maxima lets the window grow to match, with window scaling already enabled.",
+      "Wrong: Nagle holds back small segments while earlier data is unacknowledged, and a bulk transfer sends full-sized segments, so it is not the limit. The misconception is applying a small-write fix to bulk copies."
+    ],
+    "explanation": "TCP lets a sender have at most one receive window of unacknowledged data in flight. The receiver advertises the window, and its socket receive buffer limits it. The classic 16-bit window field would cap the window at 64 KB, and the window scale option, negotiated in SYN segments, extends it so that large windows fit paths with a large bandwidth-delay product. Per stream, throughput is bounded by window divided by round-trip time, whatever the link speed.\n\nThe arithmetic explains the numbers. A 131072-byte window over an 85 ms round trip allows 131072 times 8 bits per 0.085 s, which is about 12.3 Mbit/s. The bandwidth-delay product of the link is 1 Gbit/s times 0.085 s, which is 85 Mbit, or about 10.6 MB. The window has to hold that much data to keep the link full. Parallel copies work because each stream gets its own buffer, so the aggregate scales until the link saturates.\n\nTo confirm, check that window scaling is on, read the tcp_rmem and tcp_wmem maxima, use ss -tmi on an active connection to see the buffer in use, and run a single-stream iperf3 test. The fix is to raise the maxima so auto-tuning can grow the receive buffer toward the bandwidth-delay product, roughly 16 MiB here, and then retest. Keep the change within the memory budget on busy hosts, because each socket can grow to the maximum, and roll it out after verifying it.",
+    "commands": [
+      "ping -c 5 eu-host.example.internal",
+      "sysctl net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.ipv4.tcp_window_scaling",
+      "ss -tmi dst 10.40.8.12",
+      "iperf3 -c 10.40.8.12 -t 10",
+      "sudo sysctl -w net.ipv4.tcp_rmem='4096 87380 16777216' net.ipv4.tcp_wmem='4096 65536 16777216'"
+    ],
+    "tags": ["tcp", "bandwidth-delay-product", "window-scaling", "tcp-buffers", "throughput"],
+    "flow": {
+      "title": "Window cap limits a single cross-region stream",
+      "steps": [
+        {"t": "Single stream tops out near 12 Mbit/s", "d": "One copy is far below the 1 Gbit/s link while parallel copies scale.", "k": "check"},
+        {"t": "Read the RTT and TCP buffer limits", "d": "ping gives the 85 ms round trip and sysctl gives the tcp_rmem maximum of 131072.", "k": "cmd"},
+        {"t": "ss shows the window stuck at 128 KB", "d": "The receive buffer never grows past its configured maximum.", "k": "check"},
+        {"t": "Window divided by RTT caps the stream", "d": "131072 bytes over 0.085 s is about 12.3 Mbit/s, the observed ceiling.", "k": "bad"},
+        {"t": "Compare with the 10.6 MB product", "d": "The window needed to fill the link is about 85 Mbit, or 10.6 MB.", "k": "cmd"},
+        {"t": "Raise tcp_rmem and tcp_wmem maxima", "d": "Auto-tuning can then grow the window toward the bandwidth-delay product.", "k": "cmd"},
+        {"t": "Single stream rises well above 12 Mbit/s", "d": "One stream now fills far more of the 1 Gbit/s path, within the memory budget.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "RFC 7323: TCP Extensions for High Performance | RFC Editor", "url": "https://www.rfc-editor.org/info/rfc7323/"},
+      {"title": "tcp(7) - Linux manual page", "url": "https://man7.org/linux/man-pages/man7/tcp.7.html"}
+    ]
+  },
+  {
+    "id": "N25",
+    "cat": "network",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "Connections to one partner fail behind NAT",
+    "scenario": "Batch workers in a private subnet call a partner's HTTPS endpoint at 203.0.113.40:443 through a single NAT gateway with one Elastic IP. Other destinations on the same gateway still work, including a second partner endpoint on a different IP address, but calls to the partner fail with connection timeouts for about a quarter of the workers. The gateway's IdleTimeoutCount metric rises sharply in the same window, and ss on a failing worker shows many idle established sockets to the partner. The workers open one connection per request and never reuse them, and the gateway peaks at 55,000 concurrent connections toward the partner.",
+    "question": "What is the most likely cause, and what should be changed first?",
+    "options": [
+      "The partner's API rate limiter is returning HTTP 429 to the workers, so the gateway is only the messenger; ask the partner to raise the per-key quota and add exponential backoff in the workers.",
+      "The private subnet route table has lost its default route to the gateway, so only the partner subnet fails; restore the 0.0.0.0/0 route to the NAT gateway and redeploy the workers.",
+      "The gateway's source port capacity toward that one destination is exhausted: each assigned public IPv4 address supports up to 55,000 simultaneous connections to each unique destination, and the workers hold about 55,000 flows to the partner. Add secondary IPv4 addresses to the gateway, pool and reuse connections to the partner, and cap per-destination concurrency.",
+      "The worker security group drops return traffic on ephemeral ports for the partner's address range, so add an inbound rule for ports 1024 to 65535 from 203.0.113.40 and retry the failing workers."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: the failures are TCP connection timeouts with no HTTP response, so no 429 is ever sent. The misconception is that a timeout at the connect stage comes from the application's quota.",
+      "Wrong: the same gateway serves other destinations successfully, so the default route and the gateway itself are working. The misconception is that a failure to one destination means the route is missing.",
+      "Correct: about 55,000 concurrent flows to one partner destination is at the documented per-destination limit for an assigned IPv4 address; the idle churn corroborates that pressure without proving it alone. Adding IPv4 addresses, reusing connections and capping per-destination concurrency address the cause.",
+      "Wrong: security groups are stateful, so return traffic for an outbound connection is allowed without an inbound rule, and other destinations work. The misconception is that every connect timeout is an inbound firewall rule."
+    ],
+    "explanation": "A NAT gateway translates many private source addresses onto one or a few public IPv4 addresses. Each outbound connection needs its own source port on the public address, so simultaneous connections are bounded. The documented ceiling is about 55,000 simultaneous connections per assigned IPv4 address to each unique destination, meaning the destination IP, port and protocol. The limit applies per destination, so 55,000 connections to each of two distinct destinations is not a combined 110,000 breach of one limit. When a destination's capacity is used up, existing connections continue, but new ones to that destination cannot be opened, which shows up as connect timeouts rather than errors from the partner.\n\nThe evidence is consistent with this. The failures go to one destination, while the gateway and route work for other destinations, which rules out routing and a global outage. The principal evidence is the partner-specific concurrency: the gateway peaks at 55,000 connections toward that endpoint. Workers open a new connection per request and never reuse one, so idle sockets accumulate. A rising IdleTimeoutCount corroborates that idle churn, but on its own it is not proof of current allocation pressure.\n\nTo confirm, read the gateway's addresses and state, count established sockets to 203.0.113.40 on a worker and across the fleet, and compare the peak with the per-destination ceiling. Read IdleTimeoutCount over the failure window with CloudWatch as corroboration. The remedies are the documented ones: add secondary IPv4 addresses to the gateway to raise per-destination capacity, spread workers across more NAT gateways in separate subnets or one per Availability Zone, reuse and pool connections to the partner, and cap concurrency per destination so no single endpoint can use the whole pool. Close idle connections earlier in the client, and alert on the gateway's connection metrics.",
+    "commands": [
+      "aws ec2 describe-nat-gateways --nat-gateway-ids nat-0abc1234 --query 'NatGateways[0].NatGatewayAddresses'",
+      "aws cloudwatch get-metric-statistics --namespace AWS/NATGateway --metric-name IdleTimeoutCount --dimensions Name=NatGatewayId,Value=nat-0abc1234 --statistics Sum --period 300 --start-time 2026-11-26T09:00:00Z --end-time 2026-11-26T10:00:00Z",
+      "ss -tan state established dst 203.0.113.40 | wc -l",
+      "ss -tan state established dst 203.0.113.40 | awk '{print $5}' | sort | uniq -c | head"
+    ],
+    "tags": ["nat", "snat", "port-exhaustion", "aws-vpc", "connection-pooling"],
+    "flow": {
+      "title": "Partner-only failures from NAT port pressure",
+      "steps": [
+        {"t": "Only calls to the partner time out", "d": "Other destinations on the same NAT gateway still succeed.", "k": "check"},
+        {"t": "Describe the gateway and its addresses", "d": "Confirm the single Elastic IP and the gateway's state before reading metrics.", "k": "cmd"},
+        {"t": "IdleTimeoutCount rises in the window", "d": "IdleTimeoutCount corroborates idle churn; it does not by itself prove allocation pressure.", "k": "check"},
+        {"t": "Flows to one destination reach 55,000", "d": "The gateway peaks at 55,000 simultaneous connections to that destination, the documented ceiling.", "k": "bad"},
+        {"t": "Count established sockets per worker", "d": "Workers open one connection per request and never reuse them, so idle sockets accumulate.", "k": "cmd"},
+        {"t": "Add IPv4 addresses and pool connections", "d": "Per-destination capacity rises with secondary addresses, and reuse lowers the flows to the partner.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "Troubleshoot NAT gateways - Amazon Virtual Private Cloud", "url": "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html"}
+    ]
+  },
+  {
+    "id": "N26",
+    "cat": "network",
+    "difficulty": "expert",
+    "company": "Yahoo-style",
+    "title": "Microbursts drop frames before the kernel sees them",
+    "scenario": "A log ingest host with a 10 GbE NIC loses about 0.3 percent of frames during two-second microbursts from a batch shipper, though average utilisation is 25 percent. ethtool -g eth0 reports Current RX ring 512 and Maximum RX ring 4096. ethtool -S eth0 shows the rx_missed_errors counter growing during the bursts, while TCP retransmits stay flat because the shipper sends UDP syslog. The host runs RSS across 4 queues.",
+    "question": "Where are the frames being lost, and what is the first safe change?",
+    "options": [
+      "The NIC receive ring fills during the burst before the CPU drains it, so hardware drops frames; confirm with ethtool -S and ethtool -g, then raise the RX ring toward its maximum and keep RSS spreading flows across queues.",
+      "The socket receive buffer is too small, so the kernel drops the UDP datagrams; raise net.core.rmem_max and the application SO_RCVBUF and look for UDP receive errors in nstat, then keep raising the buffer until the counter stays flat during each burst.",
+      "The MTU is set too high for the switch, so the NIC silently discards jumbo frames; set the MTU back to 1500 on every interface and confirm with ip link show eth0, and check whether the switch port accepts frames above 1500 bytes since most ingest traffic is small.",
+      "The softirq budget is too large, so the CPU spends too long in NAPI polling and starves the application; lower net.core.netdev_budget to 1 so the ring empties faster."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: rx_missed_errors rising while TCP is fine points at the NIC ring overflowing during bursts, before packets reach the socket layer. Checking ethtool -S and -g, then growing the ring toward its maximum with RSS across queues, addresses it.",
+      "Wrong: rx_missed_errors is incremented in the driver before packets reach a socket, so socket buffers are not where these frames vanish. The misconception is that every UDP loss is a socket buffer problem.",
+      "Wrong: the scenario shows no oversized frames or MTU errors, and the drop pattern follows microbursts, not frame size. The misconception is that every silent NIC drop is a jumbo-frame mismatch.",
+      "Wrong: lowering netdev_budget means less work per softirq pass, so the ring drains more slowly during a burst, not faster. The misconception is that tuning poll budgets can absorb a larger burst."
+    ],
+    "explanation": "A network card receives frames by DMA into a receive ring, a set of descriptors that the driver refills. Each interrupt or NAPI poll takes packets off the ring and hands them to the kernel's network stack. If a microburst delivers frames faster than the poll can empty the ring, the descriptors run out and the NIC drops frames in hardware. These drops never reach the socket layer, so TCP and UDP counters do not show them. The statistics live in the driver.\n\nDiagnosis follows that path. ethtool -g shows the current and maximum ring sizes, so a current value well below the maximum leaves room to grow. ethtool -S dumps driver counters, and the names differ by driver, so look for names containing miss or drop, such as rx_missed_errors on some drivers, rather than trusting one name. ethtool -l shows how many receive queues RSS uses. A rising miss counter with flat TCP retransmits and a bursty pattern matches a ring too small for the peak, or too few queues to share the load.\n\nThe first safe change is to raise the RX ring toward its reported maximum with ethtool -G, which consumes memory, and to confirm that RSS spreads flows across the queues. A larger ring adds buffering, so latency during a burst can rise, and the change should be made and verified one host at a time. Prevention is to alert on NIC miss counters, not only on TCP retransmits, and to size ingest hosts for burst rate rather than average utilisation.",
+    "commands": [
+      "ethtool -g eth0",
+      "ethtool -S eth0 | grep -i miss",
+      "ethtool -l eth0",
+      "cat /proc/net/softnet_stat",
+      "sudo ethtool -G eth0 rx 4096"
+    ],
+    "tags": ["nic", "ring-buffer", "ethtool", "rss", "microburst"],
+    "flow": {
+      "title": "Microbursts overflow a NIC receive ring",
+      "steps": [
+        {"t": "About 0.3 percent of frames vanish in bursts", "d": "Loss appears during two-second bursts while average utilisation stays at 25 percent.", "k": "check"},
+        {"t": "ethtool -g shows the RX ring sizes", "d": "Current RX is 512 against a maximum of 4096, so there is headroom to grow.", "k": "cmd"},
+        {"t": "ethtool -S shows the miss counter rising", "d": "The driver counts frames it could not place on the ring, before any socket sees them.", "k": "cmd"},
+        {"t": "Ring drains slower than the burst arrives", "d": "The current ring of 512 descriptors fills during the burst before polling empties it.", "k": "bad"},
+        {"t": "TCP retransmits stay flat", "d": "The shipper uses UDP syslog, so the loss is invisible to TCP counters.", "k": "check"},
+        {"t": "Raise the RX ring toward its maximum", "d": "A larger ring absorbs bursts at the cost of memory and some latency.", "k": "cmd"},
+        {"t": "Miss counter stops rising during bursts", "d": "The ring absorbs the microbursts and frames are no longer dropped at the NIC.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "ethtool(8) - Linux manual page", "url": "https://man7.org/linux/man-pages/man8/ethtool.8.html"}
+    ]
+  },
+  {
+    "id": "N27",
+    "cat": "network",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "Anycast node withdraws its whole prefix on one fault",
+    "scenario": "A DNS anycast address 192.0.2.53 is announced from twelve points of presence, and each node also hosts a metrics endpoint in the same /24. When the metrics endpoint fails on the Frankfurt node, the health script withdraws the whole 192.0.2.0/24 announcement from that node, although its DNS service is still answering. Traffic from central Europe moves to a Paris node about 9 ms farther away, and the flap repeats every 30 seconds because the health check re-announces at once.",
+    "question": "What is the correct design fix for this flap, and why?",
+    "options": [
+      "Raise the BGP hold timer and keep the route announced; the withdrawal is a convergence bug, and a longer timer hides the failure from the routers while the metrics endpoint recovers.",
+      "Enable BGP graceful restart with all peers, so the routers keep forwarding to Frankfurt during the withdrawal and the traffic never moves to Paris; no health change is needed.",
+      "Lower the DNS TTL of the anycast record to 5 seconds, so resolvers move to Paris faster; anycast failover is handled by DNS caches rather than by routing, and clients will re-query the record every few seconds during an incident.",
+      "Scope each withdrawal to the failing service's own prefix rather than the node's whole /24, and add a hold-down before re-announcing so the route does not oscillate."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: a hold timer governs BGP session liveness, not whether the service behind the prefix is healthy, so keeping a failing service announced sends users to a broken node. The misconception is that BGP flapping is a timer bug.",
+      "Wrong: graceful restart preserves forwarding across a control-plane restart; a deliberate withdrawal is not a restart, so it does not stop traffic moving. The misconception is treating a health-driven withdrawal as a session failure.",
+      "Wrong: an anycast address is chosen by routing, and resolvers do not pick a POP for a fixed IP by TTL; lowering the TTL changes caching, not which node answers. The misconception is that DNS controls anycast failover.",
+      "Correct: RFC 4786 advises tying announcements to service health, and a node carrying several services should not withdraw everything for one failure. A hold-down before re-announcing damps oscillation, so the scope and timing fixes address both symptoms."
+    ],
+    "explanation": "Anycast gives one address to several nodes, and routing sends each client toward the nearest announcing node. The node's announcement is therefore its only signal to the network: while it advertises the prefix, traffic comes to it, and when it withdraws, traffic moves elsewhere. A health check that withdraws a prefix is a deliberate decision, so the question is what the prefix should represent. RFC 4786 suggests tying route advertisement to service health, and it warns that when one node carries several services, withdrawing the route for one failed service can be wrong.\n\nThe evidence fits that warning. The DNS service on Frankfurt is healthy, yet the metrics endpoint shares its /24, so a fault in one service removes the healthy DNS service from the network. Clients move to Paris about 9 ms farther away, which is a real cost. The 30-second flap comes from a second problem: the health check re-announces immediately after a withdrawal, so advertise and withdraw cycles repeat. RFC 4786 also recommends a minimum delay after withdrawal before re-advertising to avoid this kind of flapping.\n\nTo confirm, inspect the announced route on the node, check the logs for the withdraw and announce cycle, and test DNS against the anycast address from a central European vantage point. The fix has two parts. Give the metrics endpoint its own prefix, or otherwise scope each withdrawal to the failing service, so DNS stays announced while its own health is good. Add a hold-down timer before re-announcing so the route stops oscillating. Verify the change by failing the metrics endpoint in a test window and watching that the DNS prefix stays announced.",
+    "commands": [
+      "sudo birdc show route 192.0.2.0/24 all",
+      "sudo birdc show protocols",
+      "dig @192.0.2.53 example.com A +short",
+      "journalctl -u bird --since '30 min ago' | tail -n 40"
+    ],
+    "tags": ["anycast", "bgp", "health-check", "route-withdrawal", "dns"],
+    "flow": {
+      "title": "Anycast node withdraws its whole prefix on one fault",
+      "steps": [
+        {"t": "Traffic shifts to a farther POP", "d": "Central European clients move to Paris, about 9 ms farther away.", "k": "check"},
+        {"t": "Announcements flap every 30 seconds", "d": "Withdraw and re-announce cycles in the node logs point at the health script.", "k": "check"},
+        {"t": "Metrics fault withdraws the whole /24", "d": "The health script ties the entire prefix to one service, so healthy DNS goes too.", "k": "bad"},
+        {"t": "Inspect the announced route", "d": "birdc shows whether 192.0.2.0/24 is still exported from the node.", "k": "cmd"},
+        {"t": "Scope withdrawal to the failing service", "d": "The DNS prefix stays announced while DNS itself is healthy.", "k": "ok"},
+        {"t": "Add a hold-down before re-announcing", "d": "A minimum delay after withdrawal damps oscillation between advertise and withdraw.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "RFC 4786: Operation of Anycast Services | RFC Editor", "url": "https://www.rfc-editor.org/info/rfc4786/"}
+    ]
+  },
+  {
+    "id": "N28",
+    "cat": "network",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "Handshake median equals three round trips",
+    "scenario": "Mobile clients reach a checkout API whose origin is 180 ms away on the round-trip path. A client trace from one device shows a TCP connect of about 180 ms, a TLS 1.3 handshake of about 180 ms with no HelloRetryRequest, and then a separate OCSP validation step of about 180 ms against the CA's responder, which is not overlapped with the handshake. The responder was measured separately at about 170 ms round trip. The client's stated policy validates OCSP status for each new connection before sending the request, the median setup is 540 ms, the p95 is 1.4 s, and openssl s_client -status against the origin returns no OCSP response.",
+    "question": "What accounts for the 540 ms median, and what is the best change?",
+    "options": [
+      "Upgrading the clients from TLS 1.2 to TLS 1.3 removes the 540 ms, because the 1.3 handshake has no certificate exchange and no revocation lookup; roll out the upgrade to every mobile client in the next app release, and measure the median again once the rollout reaches most of the fleet.",
+      "The median is three 180 ms steps in the client trace: TCP, the TLS handshake and a separate OCSP validation. Enabling OCSP stapling lets the server send the status inside the handshake, which should remove that step; the p95 tail is a hypothesis to verify.",
+      "The 1.4 s p95 shows the origin is CPU-bound on RSA signatures, so move the certificate to an ECDSA key and add origin instances before changing the TLS setup.",
+      "Disable TLS session tickets so each connection stores less state on the server, which shortens the handshake; resumption adds lookups that slow the median."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: TLS 1.3 still sends the server certificate, and the revocation check is a separate client policy, so a version upgrade alone does not remove the 540 ms. The misconception is that the protocol version controls certificate lookups.",
+      "Correct: the trace has three steps of about 180 ms, TCP, TLS and OCSP validation, which sum to the 540 ms median, and stapling lets the server deliver the status inside the handshake. Whether the responder explains the p95 is a hypothesis to verify, not shown by this trace.",
+      "Wrong: 540 ms equals a count of 180 ms round trips, not a CPU cost, and an RSA signature on the server does not add a network round trip for the client. The misconception is that every slow handshake is a server CPU problem.",
+      "Wrong: resumption skips the full handshake for returning clients, so disabling tickets forces the costly path again. The misconception is that less server-side state always means faster connection setup."
+    ],
+    "explanation": "A new HTTPS connection costs round trips before the first request can be sent. The TCP three-way handshake takes one round trip. A TLS 1.3 full handshake takes one more, because the client sends its key share and the server answers with its certificate and finished message; the trace shows no HelloRetryRequest, so no extra retry round trip is paid. At 180 ms per round trip, those two steps give 360 ms, which is the floor for a new connection on this path.\n\nThe client's stated policy adds a third step. Before it sends the request, it validates the certificate's OCSP status against the CA's responder, and the trace times that step at about 180 ms. The responder was measured separately at about 170 ms round trip, so the step is one responder round trip plus a little processing, and it runs after the handshake rather than alongside it. The three steps of about 180 ms sum to the 540 ms median. The 1.4 s p95 is not explained by this trace: a slow or retrying responder on some connections is a hypothesis to test by timing the OCSP step across the tail, not a proven cause.\n\nThe probes differ in what they measure. curl's time_appconnect is cumulative from the start of the transfer, so for a direct connection the TLS phase is time_appconnect minus time_connect. curl is only a baseline TCP and TLS timing probe: it does not run the mobile client's OCSP validation policy, so it cannot show that step. openssl s_client -status shows whether the origin sends a stapled OCSP response. No staple means the origin is not stapling, but it does not by itself force an online fetch; here the online fetch happens only because this client's stated policy makes it. The fix is to enable OCSP stapling on the origin, so that the signed status arrives inside the handshake, which should remove the validation step for this client. Verify by instrumenting that client's OCSP step before and after the change, confirming the staple with openssl s_client -status, and comparing the median and the p95 of the step.",
+    "commands": [
+      "ping -c 5 ocsp.example-ca.net",
+      "curl -o /dev/null -s -w 'tcp=%{time_connect} tls_done=%{time_appconnect} total=%{time_total}' https://checkout.example.internal/health",
+      "openssl s_client -connect checkout.example.internal:443 -status -servername checkout.example.internal </dev/null 2>/dev/null | grep -i 'ocsp response'",
+      "sudo tcpdump -ni any -c 50 'tcp port 80 and host 198.51.100.80'"
+    ],
+    "tags": ["tls", "ocsp", "stapling", "handshake-latency", "round-trip"],
+    "flow": {
+      "title": "Three round trips before the first request",
+      "steps": [
+        {"t": "Median handshake is 540 ms, p95 1.4 s", "d": "The median equals three 180 ms steps in the client trace; the p95 is still unexplained.", "k": "check"},
+        {"t": "curl baseline splits connect and TLS", "d": "time_appconnect is cumulative, so TLS time is time_appconnect minus time_connect.", "k": "cmd"},
+        {"t": "No OCSP staple from the origin", "d": "openssl s_client reports no OCSP response, so the origin is not stapling.", "k": "check"},
+        {"t": "Client validates OCSP per new connection", "d": "This client's stated policy adds a separate 180 ms validation step before each request.", "k": "bad"},
+        {"t": "Enable OCSP stapling on the origin", "d": "The origin attaches a status response to the handshake; instrument the step before and after.", "k": "cmd"},
+        {"t": "Median falls to about 360 ms", "d": "Verify with the instrumented step; the median should fall toward 360 ms, and the p95 is checked separately.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "RFC 8446: The Transport Layer Security (TLS) Protocol Version 1.3 | RFC Editor", "url": "https://www.rfc-editor.org/info/rfc8446/"},
+      {"title": "RFC 6066: Transport Layer Security (TLS) Extensions: Extension Definitions | RFC Editor", "url": "https://www.rfc-editor.org/info/rfc6066/"}
+    ]
+  },
+  {
+    "id": "N29",
+    "cat": "network",
+    "difficulty": "expert",
+    "company": "Apple-style",
+    "title": "Streams refused after the client multiplexes too much",
+    "scenario": "A service mesh client sends API calls through a shared HTTP/2 proxy and runs 400 concurrent requests over one connection to save sockets. The proxy advertises SETTINGS_MAX_CONCURRENT_STREAMS of 100, and its logs show stream errors for the streams above that count while the connection stays up. Every few minutes the proxy sends GOAWAY during a config reload, and the client retries all in-flight requests on new connections, which causes duplicate writes on the order service.",
+    "question": "Which explanation and remediation fit this evidence?",
+    "options": [
+      "Nothing is wrong with the client; the proxy's concurrency limit is too low for a mesh, so raise SETTINGS_MAX_CONCURRENT_STREAMS on the proxy to 1000 across all listeners, and the duplicate writes will be less likely because fewer requests queue behind each connection.",
+      "The client opens more concurrent streams than the proxy's limit of 100 on one connection. Cap streams per connection at the advertised value, open extra connections, and on GOAWAY retry only streams above the last-stream-id.",
+      "The duplicate writes come from TCP retransmission on the mesh link, so enable tcp_tw_reuse and lower tcp_fin_timeout on the client hosts to stop old segments arriving late, and confirm with netstat -s that retransmissions rise on the mesh link during each reload window.",
+      "HPACK header table exhaustion on the proxy is forcing GOAWAY, so raise SETTINGS_HEADER_TABLE_SIZE to 65536 and disable header compression for the order service on every route, since the header table is shared across all streams on the connection."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: raising the limit only lets more streams run, and it does not stop the client retrying requests the proxy already processed. The misconception is that a bigger limit fixes duplicate writes.",
+      "Correct: the client exceeds the advertised 100 concurrent streams, which RFC 9113 treats as a stream error, and GOAWAY's last-stream-id tells the client which requests were processed. Limiting per-connection concurrency and retrying only later streams removes both symptoms.",
+      "Wrong: TCP retransmission and TIME_WAIT tuning do not change how HTTP/2 streams are numbered or retried, and the logs show stream errors, not segment loss. The misconception is that any duplicate is a transport problem.",
+      "Wrong: HPACK header table size changes header compression, not the number of concurrent streams or GOAWAY behaviour. The misconception is that header tables control connection concurrency."
+    ],
+    "explanation": "HTTP/2 multiplexes many streams over one TCP connection. Each endpoint advertises SETTINGS_MAX_CONCURRENT_STREAMS, which limits how many streams the peer may open at once. Streams in the open or half-closed states count toward that limit, and reserved streams do not. Opening more streams than the peer allows is a stream error, so the excess requests fail while the connection itself stays up. That matches the logs, which show errors for streams above 100 with the connection still established.\n\nGOAWAY is a separate mechanism. A server sends it to stop accepting new streams on a connection, and its last-stream-id field reports the highest stream that might have been processed. Requests on higher-numbered streams were not processed and are safe to retry on a new connection. A client that retries every in-flight request on GOAWAY ignores this boundary, so requests the proxy already handled are sent again, which explains the duplicate writes on the order service.\n\nTo confirm, check the advertised limit with a client that prints SETTINGS frames, count established connections to the proxy, and look for GOAWAY and stream errors in the proxy logs. The remediation has two parts. The client should cap concurrent streams per connection at the advertised value and open additional connections when it needs more parallelism. On GOAWAY, it should drain the old connection and retry only requests above last-stream-id, and it should treat requests at or below that id as possibly processed. Verify by replaying a reload in staging and counting duplicate writes.",
+    "commands": [
+      "nghttp -nv https://api.internal.example/healthz",
+      "curl -sI --http2 https://api.internal.example/healthz",
+      "ss -tn state established '( dport = :443 )' | wc -l",
+      "sudo journalctl -u envoy --since '10 min ago' | grep -i goaway"
+    ],
+    "tags": ["http2", "goaway", "max-concurrent-streams", "proxy", "retries"],
+    "flow": {
+      "title": "Stream limit and GOAWAY retries on a shared proxy",
+      "steps": [
+        {"t": "Stream errors above 100 streams", "d": "Requests beyond the proxy limit fail while the connection stays open.", "k": "check"},
+        {"t": "nghttp shows the advertised limit", "d": "The proxy advertises a limit of 100 concurrent streams for this connection.", "k": "cmd"},
+        {"t": "Client opens 400 streams on one connection", "d": "The client exceeds the advertised limit, which is a stream error for the excess streams.", "k": "bad"},
+        {"t": "GOAWAY on reload triggers blanket retry", "d": "The client retries all in-flight requests, including ones the proxy had processed.", "k": "bad"},
+        {"t": "Cap streams per connection, open more", "d": "Concurrency per connection stays within the advertised limit, using a connection pool.", "k": "cmd"},
+        {"t": "Retry only streams above last-stream-id", "d": "Streams the proxy never processed can be sent again without duplicate writes.", "k": "cmd"},
+        {"t": "No stream errors, no duplicate writes", "d": "Reloads drain cleanly and each order is written once.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "RFC 9113: HTTP/2 | RFC Editor", "url": "https://www.rfc-editor.org/info/rfc9113/"}
+    ]
+  },
+  {
+    "id": "N30",
+    "cat": "network",
+    "difficulty": "expert",
+    "company": "Yahoo-style",
+    "title": "Dual-stack client waits 21 seconds on broken IPv6",
+    "scenario": "A batch job fetches files from files.example.internal, which has both AAAA and A records. Its HTTP client tries addresses in order, and the IPv6 address 2001:db8:1::10 is blackholed by a broken route at the data centre edge, so each attempt waits for the 21-second connect timeout. getent ahosts lists the IPv6 address first, and curl -4 completes in 0.08 seconds over IPv4. The job runs 300 fetches per hour, and its runtime has grown by about 21 seconds per file.",
+    "question": "Why does each fetch stall, and what is the best fix?",
+    "options": [
+      "The AAAA record points to a stale address, so the resolver returns it first; delete the AAAA record and wait for the TTL to expire in every cache.",
+      "The IPv4 path is slow, so the 0.08 s measurement is misleading; increase the TCP keepalive timers on the job host to keep the IPv6 attempt alive.",
+      "The IPv6 default route is missing on the job host, so the kernel returns an error immediately; add a default IPv6 route and the first attempt will fail fast over to IPv4.",
+      "The client tries IPv6 first and waits its full connect timeout before trying IPv4, because it does not race the families; fix the route, or race families per RFC 8305 with its 250 ms default attempt delay, and verify with curl -6 and ip -6 route get."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: AAAA records are valid DNS data, and deleting one to avoid a broken path would break IPv6 for every client. The misconception is that a DNS record must be wrong when a connection fails.",
+      "Wrong: the 0.08 s curl result is an IPv4 measurement that proves the IPv4 path is healthy, and no keepalive setting shortens a connect that never completes. The misconception is that TCP keepalive governs the connect phase.",
+      "Wrong: a missing IPv6 route usually fails fast with an unreachable error, not a 21-second stall, and the scenario shows a blackholed path. The misconception is that every IPv6 problem is a missing default route.",
+      "Correct: a client that does not race families waits the full connect timeout on each blackholed address before trying IPv4. RFC 8305 starts the next family after a fixed Connection Attempt Delay, recommended at 250 ms, so the user-visible delay would be far shorter."
+    ],
+    "explanation": "Dual-stack hosts publish both AAAA and A records, and a client that connects to whichever address comes first depends on that address working. If the IPv6 path is blackholed, a TCP SYN to the IPv6 address receives no answer, so the connect call sits until the client's connect timeout expires. A client that tries addresses strictly in order then pays the full 21 seconds before it tries IPv4, which matches the growth of about 21 seconds per file.\n\nThe evidence points at the client's connection strategy rather than DNS. getent ahosts shows that the IPv6 address is returned first, which is normal. curl -4 succeeds in 0.08 seconds, so the IPv4 path is healthy and fast. The failing attempt is the IPv6 connect, and the broken element is a route at the data centre edge, which is outside the job's control.\n\nRFC 8305 describes Happy Eyeballs Version 2, which lets a client race the two address families. It starts the next attempt after a Connection Attempt Delay, with 250 ms as the recommended default, so a blackholed family adds roughly that delay rather than its full timeout. To confirm, probe the IPv6 address with curl -6 and ping -6, and check the route with ip -6 route get. The best fix is to repair the edge route, and in the meantime to make the job's client race the families or use a library that does. Verify by timing the same fetch with the blackhole in place and checking that the delay falls to about the attempt delay.",
+    "commands": [
+      "getent ahosts files.example.internal",
+      "curl -6 -sS -o /dev/null --connect-timeout 5 https://files.example.internal/",
+      "curl -4 -o /dev/null -s -w 'connect=%{time_connect} total=%{time_total}' https://files.example.internal/",
+      "ip -6 route get 2001:db8:1::10",
+      "ping -6 -c 3 2001:db8:1::10"
+    ],
+    "tags": ["ipv6", "happy-eyeballs", "dual-stack", "connect-timeout", "dns"],
+    "flow": {
+      "title": "Dual-stack client waits on a blackholed IPv6 path",
+      "steps": [
+        {"t": "Each fetch takes about 21 s longer", "d": "Runtime grew by about 21 seconds per file, which matches one connect timeout.", "k": "check"},
+        {"t": "getent lists the IPv6 address first", "d": "The resolver returns AAAA before A, so the client tries IPv6 first.", "k": "cmd"},
+        {"t": "curl -4 completes in 0.08 s", "d": "The IPv4 path is healthy and fast, which isolates the problem to IPv6.", "k": "cmd"},
+        {"t": "IPv6 SYNs to 2001:db8:1::10 blackholed", "d": "The connect never completes, so the client waits for its full timeout.", "k": "bad"},
+        {"t": "Client does not race address families", "d": "The client tries the IPv6 address to completion before attempting IPv4.", "k": "bad"},
+        {"t": "Verify the IPv6 path", "d": "Confirm the route and probe the address with curl -6 and ping -6.", "k": "cmd"},
+        {"t": "Fix the path, or race per RFC 8305", "d": "Routing is repaired, and a racing client would move to IPv4 after about 250 ms.", "k": "ok"}
+      ]
+    },
+    "sources": [
+      {"title": "RFC 8305: Happy Eyeballs Version 2: Better Connectivity Using Concurrency | RFC Editor", "url": "https://www.rfc-editor.org/info/rfc8305/"}
+    ]
   }
 ]);

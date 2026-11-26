@@ -1054,5 +1054,1164 @@
         }
       ]
     }
+  },
+  {
+    "id": "E16",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "Peak sale readiness: a load test that hid the cache miss path",
+    "scenario": "Ahead of a holiday sale, the catalog team load tested the product-detail service with a synthetic profile of 20,000 requests per second. Throughput stayed flat until the pods reached their CPU limit, and then every endpoint started timing out: product pages, cart reads and the search suggestion box alike. The synthetic profile requested one cached product over and over, so the real cache miss rate was never exercised. On sale day real traffic peaked at 14,000 requests per second, the miss path was far more expensive per request, and a search index refresh batch job was still running on the same nodes.",
+    "question": "What preparation best protects the service when peak demand exceeds what it can serve, given that it collapsed rather than degraded?",
+    "options": [
+      "Raise the pod CPU limits and the replica count until the synthetic test passes at twice the forecast peak, then freeze all deploys for the week so that nothing changes before the sale and the service stays on the tested configuration. Operators can then watch the dashboards for the whole week and roll back quickly if anything looks wrong.",
+      "Rate limit every client to a fixed requests per second quota at the public edge so the origin never sees more than its average load, and rely on the autoscaler to add pods when the quota is reached.",
+      "Run load tests that use the production request mix, including cache misses, and push past the breaking point. Design load shedding and degraded modes ahead of time so checkout keeps its capacity, and pause non-critical batch work with a kill switch that has been tested.",
+      "Replace the product-detail service with a static site generated nightly, since static pages cannot overload, and remove the dynamic features before the sale so there is no runtime failure path left to test. The team would also need to rebuild the search features and the checkout flow to match."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: adding capacity and freezing changes helps only if the test is realistic; a test that reuses one cached product hides the miss path, and a freeze does not make a service that collapses past capacity safe under load.",
+      "Wrong: a fixed edge quota caps average load but does not protect a service from its own overload; autoscaling reacts slowly, and rate limiting alone can leave capacity unused, which is the misconception that a quota equals overload protection.",
+      "Correct: the test must match the production mix and be pushed past the breaking point, load shedding and degraded modes must be engineered in advance, and non-critical batch load should be switched off with a control that has been rehearsed.",
+      "Wrong: static pages are not a plan for a retail platform with cart and checkout; it removes the functions the event needs and does not address the overload behaviour of the services that remain in the path."
+    ],
+    "explanation": "A service that collapses at saturation is usually one whose queues grow without bound. Once offered load exceeds capacity, each request waits longer, clients time out and retry, and the server spends its remaining capacity on work whose caller has already given up. Adding pods moves the ceiling only until the next limit. The load test here stopped short of the real ceiling because it reused one cached product, and a request that misses the cache is far more expensive, so the test measured a capacity that production never had.\n\nTo confirm the mechanism, compare the test profile with production before the event: cache hit ratio, payload mix and the share of expensive search calls. Ramp the test past the forecast peak and watch the shape of the curve. Throughput that stays flat while errors rise means shedding is working. Throughput that falls while latency explodes means the service is collapsing. Fast 503 responses show the shedding path, while timeouts after long waits show that queues are the problem. A batch job such as the index refresh competes for the same CPU and database connections, so it moves the collapse point earlier.\n\nThe prevention is layered. Shed low priority work early at the edge and inside the service so checkout keeps its capacity. Define degraded modes ahead of time, such as a cached suggestion list, which requires knowing which payloads can be degraded. Give operators a tested kill switch for non-critical batch load. A change freeze lowers the risk of a bad deploy during the peak, but it does not make an overloaded service safe. Rehearse the whole plan in a game day with the realistic mix.",
+    "commands": [
+      "kubectl -n catalog top pods -l app=product-detail",
+      "kubectl -n catalog get hpa product-detail",
+      "kubectl -n catalog get cronjob search-index-refresh"
+    ],
+    "tags": [
+      "load-testing",
+      "load-shedding",
+      "degradation",
+      "peak-events",
+      "capacity"
+    ],
+    "sources": [
+      {
+        "title": "Google SRE - Cascading Failures: Reducing System Outage",
+        "url": "https://sre.google/sre-book/addressing-cascading-failures/"
+      }
+    ],
+    "flow": {
+      "title": "Peak sale: from saturation to collapse",
+      "steps": [
+        {
+          "t": "Timeouts on every endpoint at peak",
+          "d": "Product, cart and suggest calls all time out once pods reach their CPU limit.",
+          "k": "check"
+        },
+        {
+          "t": "Load test used one cached product",
+          "d": "The synthetic profile never produced cache misses, so the miss path was untested.",
+          "k": "check"
+        },
+        {
+          "t": "Scale-only plan assumed sufficient",
+          "d": "Raising limits without shedding lets queues grow, and work for timed-out calls still runs.",
+          "k": "bad"
+        },
+        {
+          "t": "Test with production mix past peak",
+          "d": "Replay the realistic request mix and ramp beyond the forecast to find the collapse point.",
+          "k": "cmd"
+        },
+        {
+          "t": "Shed early, protect checkout",
+          "d": "Edge and service shedding reject low priority work first and keep checkout responsive.",
+          "k": "ok"
+        },
+        {
+          "t": "Degrade and pause batch load",
+          "d": "Suggestions fall back to a cached list and the index refresh is paused by a tested switch.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E17",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "Synchronized cache expiry turns one miss into a thousand",
+    "scenario": "A price cache holds the prices of the top 200 items with a fixed 300 second TTL. A bulk warm-up job wrote the keys for the three most requested items at 08:55:00, so all three expire together at 09:00:00. Within about 200 milliseconds roughly 4,000 requests for those items miss the cache and call the pricing database, which had been running at 30 percent CPU. Connections climb to the pool limit of 200, p99 latency jumps from 40 ms to 6 seconds, and the cache hit ratio drops to 12 percent for about a minute.",
+    "question": "What most accurately explains the spike, and which design change addresses its cause?",
+    "options": [
+      "The pricing database has too few connections, so the fix is to raise the pool to 2,000 and add read replicas, which absorbs the misses without any change to how the cache expires entries or how misses are handled.",
+      "Expired keys are removed in a batch that blocks the network, so the fix is to disable eviction entirely and keep every price in process memory with no TTL, so that nothing ever expires and no miss can happen.",
+      "Many requests miss at the same instant after synchronized expiry and all go to the origin, so the fix is request coalescing so that only one fetch per key is in flight, plus jittered TTLs so keys written together do not expire together, with stale-while-revalidate for values that can tolerate some staleness.",
+      "The warm-up job wrote prices in the wrong currency, so the misses are really bad data; the fix is to validate every cache write and reject any price that does not match the expected format before it is stored."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: more connections and replicas add capacity but do not stop a synchronized burst of identical misses, so the database still receives thousands of duplicate fetches for the same key at the same moment.",
+      "Wrong: caches expire entries one at a time and do not block the network during eviction; removing TTLs stops expiry but also serves prices that never refresh, which is a correctness problem and not a fix for the stampede.",
+      "Correct: synchronized expiry creates a thundering herd of misses. Coalescing keeps one pending fetch per key, jitter spreads expiry times, and stale-while-revalidate serves the old value while one background refresh runs.",
+      "Wrong: the symptom is a burst of duplicate reads at expiry, not bad data, and validating writes does nothing for misses that all reach the origin at the same moment."
+    ],
+    "explanation": "A cache protects its origin only while hits dominate. When many keys share one expiry time, the cache works perfectly until that instant and then fails all at once. Here one warm-up job wrote three hot keys at 08:55:00 with a 300 second TTL, so every one of them expires at 09:00:00 (08:55:00 plus 300 seconds). In the next few hundred milliseconds, every request for those items becomes a miss, and each miss starts its own database read. That is roughly 4,000 identical reads where one would have served everyone, which exhausts the pool and makes latency jump even though the database CPU was low.\n\nTo confirm the mechanism, check the expiry times of the hot keys and see whether they cluster. On the cache, a command such as redis-cli TTL on two or three of the hot keys should show remaining times that are nearly equal. Then compare the miss spike with the expiry instant in the logs, and check whether the database query count rose while CPU stayed low. A pool that saturates while the database is idle points to duplicated waiting queries rather than slow queries.\n\nThe fix has three parts. Coalescing lets only one request per key go to the origin while the others wait for that result, which turns the herd into a single read. Jittered TTLs spread expiry across a window so keys written together do not expire together. Stale-while-revalidate, which RFC 5861 defines for HTTP caches, serves the last value during a background refresh when the data can tolerate it. Prevention is to design expiry in from the start, and to load-test the cache with cold and expiring keys rather than only warm ones.",
+    "commands": [
+      "redis-cli -h price-cache-0 TTL price:item:1001",
+      "redis-cli -h price-cache-0 INFO stats",
+      "kubectl -n pricing get deploy price-api -o wide"
+    ],
+    "tags": [
+      "caching",
+      "stampede",
+      "ttl",
+      "request-coalescing",
+      "thundering-herd"
+    ],
+    "sources": [
+      {
+        "title": "Caching challenges and strategies | AWS Builder Center",
+        "url": "https://builder.aws.com/content/3K9TeXp6strMiJ4vhakpRD7BQWO/caching-challenges-and-strategies"
+      },
+      {
+        "title": "RFC 5861: HTTP Cache-Control Extensions for Stale Content | RFC Editor",
+        "url": "https://www.rfc-editor.org/info/rfc5861/"
+      }
+    ],
+    "flow": {
+      "title": "Synchronized expiry at 09:00:00",
+      "steps": [
+        {
+          "t": "p99 jumps from 40 ms to 6 s",
+          "d": "Latency and pool saturation rise together at the top of the hour.",
+          "k": "check"
+        },
+        {
+          "t": "Hot keys share one expiry",
+          "d": "Keys written at 08:55:00 with a 300 second TTL all expire at 09:00:00.",
+          "k": "check"
+        },
+        {
+          "t": "About 4,000 duplicate misses",
+          "d": "Every request misses at once and each starts its own database read.",
+          "k": "bad"
+        },
+        {
+          "t": "Confirm TTL alignment",
+          "d": "Read the remaining TTL of several hot keys and compare the expiry instants.",
+          "k": "cmd"
+        },
+        {
+          "t": "Coalesce and jitter the TTLs",
+          "d": "Allow one fetch per key in flight and spread expiry across a window.",
+          "k": "ok"
+        },
+        {
+          "t": "Serve stale while refreshing",
+          "d": "Return the last value during one background refresh where staleness is tolerable.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E18",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "Last-writer-wins kept the older recovery email in both regions",
+    "scenario": "An account service keeps each user profile as one document that is written in two active regions, a US region and an EU region. Each profile carries a numeric version field, and the store resolves concurrent writes with last-writer-wins on the system timestamp. A user changed the recovery email from the EU at 10:00:05 real time. At that moment a background sync in the US also held version 7 of the same profile, read before the edit. The EU edit committed version 8. The sync also wrote version 8, carrying the previous recovery email, at 10:00:00 with a correctly synchronized clock. The EU node's clock was 8 seconds behind, so the EU write carried 09:59:57, and the older sync timestamp won in both regions. Verification emails for the user now go to the old address.",
+    "question": "What best explains the wrong recovery email, and what write design stops a stale sync from overwriting a newer edit?",
+    "options": [
+      "Both writers read version 7 and each produced version 8, so the numeric field could not order the two edits, and the timestamp rule then picked the sync because the EU clock was behind. Route every recovery-email change through one authoritative writer per account, make each update conditional on the expected version, and reconcile a stale sync whose condition fails rather than retrying it blindly.",
+      "Replication lag between the regions dropped the EU write, so the US copy is the only one that survived; the fix is to make replication synchronous across the two regions so that no write is ever lost in transit. Clients would then have to wait for both regions on every single account update, and the added round trips would show up as slower saves for every user across the whole platform during peak periods, which the operators would have to absorb with more capacity in both regions.",
+      "The background sync job kept a stale copy of the email in its own cache, so the fix is to clear that job cache after each run and have the job reread the profile from the mail service before every write. The job would also log each reread and each write so that the cache behaviour can be audited later, and the extra reads would compete with the normal profile traffic during the busiest hours of the day, which the team would then have to schedule around.",
+      "The mail service keeps its own cache of recovery addresses and was not invalidated, so the fix is to purge that cache and restart the verification workers so that they read the current profile."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: both writers started from version 7, so two version 8 writes conflicted, and a timestamp tie-break cannot tell which edit was newer when a clock is skewed. A custom numeric field gives deterministic convergence, not causal ordering, so one writer per account plus an expected-version condition is what stops the stale sync.",
+      "Wrong: both writes committed locally and nothing was dropped; the problem is resolving two valid writes, and synchronous cross-region commits would add latency without stopping a stale writer from overwriting a newer version.",
+      "Wrong: the sync held a stale copy, but the stored document in both regions holds the older value, so clearing the job cache would not change which write the store kept.",
+      "Wrong: both regions store the older value, so purging a mail-service cache would not change the winner; the replicated document itself is wrong, and the rule that picked it is the root cause."
+    ],
+    "explanation": "An active-active store accepts writes in both regions, so two writers can read the same version and both produce the next one. Here the EU edit and the US sync both started from version 7, and both produced version 8. A version number only orders writes that have seen each other. When two writers generate the same number, the number cannot say which edit is newer. The last-writer-wins rule then falls back to the timestamp, and that timestamp comes from the accepting node's clock. The EU edit at 10:00:05 carried 09:59:57 because its node was 8 seconds behind, so the sync's 10:00:00 won everywhere. Every region converged on the same answer, but it was the wrong one. Deterministic convergence is not causal ordering.\n\nTo confirm, pull the version history for the profile and look for two writes that both carry version 8 and both report a previous version of 7. Compare the write times with the stored timestamps and check the clock offset on the EU node, for example with chronyc tracking. An offset of several seconds is enough to reorder edits made close together. Conflict reports or an audit log of the writes show which user action lost.\n\nThe fix is to remove concurrent authority. Route every recovery-email change through one authoritative writer per account, normally in the account's home region, so all mutations for that account are serialized. Make each update conditional on the expected version: apply it only if the stored version is still 7. In the scenario the EU edit commits version 8, and the stale sync, still expecting version 7, fails its condition. The sync must then reread the current profile and decide whether its change still applies, rather than retrying the same write. Alert on condition failures and on clock offset. Moving sync schedules or flushing caches does not change which write the store keeps.",
+    "commands": [
+      "chronyc tracking",
+      "kubectl -n identity logs deploy/profile-sync --since=1h",
+      "kubectl -n identity get deploy profile-sync -o wide"
+    ],
+    "tags": [
+      "multi-region",
+      "conflict-resolution",
+      "last-writer-wins",
+      "clock-skew",
+      "active-active"
+    ],
+    "sources": [
+      {
+        "title": "Conflict Resolution Types and Resolution Policies - Azure Cosmos DB | Microsoft Learn",
+        "url": "https://learn.microsoft.com/en-us/azure/cosmos-db/conflict-resolution-policies"
+      }
+    ],
+    "flow": {
+      "title": "Stale sync wins after clock skew",
+      "steps": [
+        {
+          "t": "Old recovery email in both regions",
+          "d": "Verification emails go to the previous address in the US and EU alike.",
+          "k": "check"
+        },
+        {
+          "t": "Both writers started at version 7",
+          "d": "The EU edit and the US sync both read version 7 and each wrote version 8.",
+          "k": "check"
+        },
+        {
+          "t": "Timestamp tie-break picks the sync",
+          "d": "The EU stamp reads 09:59:57, so the sync's 10:00:00 wins everywhere.",
+          "k": "bad"
+        },
+        {
+          "t": "Check clock offset and version history",
+          "d": "Read the EU clock offset and look for two writes that both report version 8.",
+          "k": "cmd"
+        },
+        {
+          "t": "One home-region writer per account",
+          "d": "All recovery-email changes are serialized through a single authoritative writer.",
+          "k": "ok"
+        },
+        {
+          "t": "Expected-version writes, reconcile failures",
+          "d": "Updates apply only at the expected version; a stale sync fails and is reconciled.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E19",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "Yahoo-style",
+    "title": "Clickstream group rebalances every few minutes with healthy heartbeats",
+    "scenario": "A clickstream enrichment group reads a topic with 24 partitions across 24 pods, using the classic group protocol with no static membership. Each poll batch calls an enrichment service, and during a slow dependency period a batch takes 6 to 9 minutes. The broker shows the group rebalancing every 5 to 7 minutes, and each rebalance pauses all 24 consumers. Pod heartbeats are healthy and CPU is low. The settings are session.timeout.ms 45000, max.poll.interval.ms 300000 (5 minutes) and max.poll.records 500.",
+    "question": "What is the most likely cause of the rebalance storm, and which change fixes it without losing work?",
+    "options": [
+      "Heartbeats fail because a 45 second session timeout is too short for the network, so raise session.timeout.ms to 30 minutes so that the broker never declares a pod dead, even during real crashes, and a crashed pod's partitions would stay locked for half an hour before anyone is alerted.",
+      "Each partition is pinned to a pod by its leader, so 24 partitions with 24 pods leave no slack; halve the partition count and rebalance by hand each night so that every pod has spare capacity, and check the broker logs each morning to confirm the new layout is steady.",
+      "Every restart counts as a new member because no group.instance.id is set, so give each pod a static ID, which removes all rebalances including those caused by slow batches, and it also removes the need to monitor consumer health after every deploy in the analytics estate.",
+      "Each poll batch runs longer than max.poll.interval.ms, so the consumer is evicted even though its heartbeats are healthy. Lower max.poll.records or move the slow enrichment call off the poll loop, and set max.poll.interval.ms above the real worst case."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: heartbeats are healthy in the scenario, so the session timeout is not the trigger, and a longer session timeout only delays failure detection for real crashes.",
+      "Wrong: partitions are not pinned to pods by leadership, so halving the partition count would reduce parallelism, and a nightly manual rebalance does not address the eviction that is causing the storm.",
+      "Wrong: static membership only avoids a rebalance when a member returns with the same ID; it does not stop eviction for exceeding max.poll.interval.ms, so the slow batches would still trigger rebalances.",
+      "Correct: the group evicts a consumer that goes longer than max.poll.interval.ms between polls, even with healthy heartbeats. Smaller batches or work moved off the loop, and a limit above the real worst case, fix the cause without losing records."
+    ],
+    "explanation": "Kafka consumers prove two different things to the group coordinator. Heartbeats prove that the consumer process is alive and connected, and the poll interval proves that the application is still making progress. The consumer is evicted when either check fails. In this incident the heartbeat check passes, because a background thread keeps sending heartbeats. The progress check fails, because a single batch of 500 records can take longer than 5 minutes when each record calls a slow enrichment service. The coordinator removes the member, the group rebalances, all 24 consumers stop, and the cycle repeats when the batch is retried.\n\nTo confirm, look for the poll timeout message in the client logs, for example grep for poll timeout in the consumer output, and check how long one batch takes at the slow period. Describe the group with kafka-consumer-groups.sh --describe --group clickstream-enrich --members to see whether member IDs change during the storm. Correlate the rebalance times with enrichment latency. Healthy heartbeats and low CPU are the signature of this cause, not of a network timeout. This reasoning assumes the classic group protocol, which is the protocol the settings describe.\n\nThe fix keeps work safe while making each poll cycle finish inside the limit. Reduce max.poll.records so each batch takes less time, or move the slow enrichment call to a bounded worker pool that commits offsets only after completion. Set max.poll.interval.ms above the real worst-case batch time with margin. Do not raise the session timeout to hide the problem, because that delays detection of real crashes. Alert on rebalance count and on batch duration to catch the next slow dependency before it causes a storm.",
+    "commands": [
+      "kafka-consumer-groups.sh --bootstrap-server broker:9092 --describe --group clickstream-enrich --members",
+      "kubectl -n analytics logs deploy/clickstream-enrich --since=30m",
+      "kubectl -n analytics get deploy clickstream-enrich -o wide"
+    ],
+    "tags": [
+      "kafka",
+      "rebalance",
+      "max-poll-interval",
+      "consumer-group",
+      "session-timeout"
+    ],
+    "sources": [
+      {
+        "title": "Consumer and Share Consumer Configs | Apache Kafka",
+        "url": "https://kafka.apache.org/44/configuration/consumer-configs/"
+      }
+    ],
+    "flow": {
+      "title": "Rebalance storm from a slow poll loop",
+      "steps": [
+        {
+          "t": "Group rebalances every 5 to 7 min",
+          "d": "Each rebalance pauses all 24 consumers and then the cycle repeats.",
+          "k": "check"
+        },
+        {
+          "t": "Heartbeats healthy, CPU low",
+          "d": "Background heartbeats pass, so the session timeout is not the trigger.",
+          "k": "check"
+        },
+        {
+          "t": "Batch exceeds the 5 minute limit",
+          "d": "A batch of 500 records takes 6 to 9 minutes, so the poll interval is exceeded.",
+          "k": "bad"
+        },
+        {
+          "t": "Grep client logs for poll timeout",
+          "d": "Confirm the eviction message and match it with batch duration.",
+          "k": "cmd"
+        },
+        {
+          "t": "Smaller batches or work off loop",
+          "d": "Lower max.poll.records or move slow enrichment to a bounded worker pool.",
+          "k": "ok"
+        },
+        {
+          "t": "Set poll interval above worst case",
+          "d": "Raise max.poll.interval.ms with margin, and alert on rebalance count.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E20",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "Per-pod rate limits multiply into a 4,000 requests per second ceiling",
+    "scenario": "A public search API allows 100 requests per second per API key. The gateway fleet autoscales between 20 and 60 pods, and the requirement is that any one key can use its full 100 requests per second however its traffic is spread across the pods. Each pod keeps a local token bucket per key sized at 100 requests per second. During a flash sale the fleet had 40 pods, and the load balancer spread one partner's traffic across all of them, so the partner reached 3,600 requests per second, far above its contract. The gateway logs show almost no 429 responses, and the origin search cluster is saturated.",
+    "question": "With the fleet scaling dynamically and every key entitled to its full quota however its traffic is spread, which design enforces the per-key limit, and what should happen when the limiter's store fails?",
+    "options": [
+      "Raise the per-pod limit to 2,500 requests per second and disable the limiter during the sale, so that legitimate partners never see a 429 and the pods absorb the extra load without any shared state. Operators would also tell the partner that the limit no longer applies during the sale, which the partner would read as permission to send as much traffic as its own clients generate, and the pods would be scaled to match that demand.",
+      "Move each API key's token bucket into a shared central store so all pods drain one counter, and return 429 deliberately when it is empty. If the store is unavailable, fail open for contractual quota enforcement only while an independent health-based load shedder or a bounded emergency local limiter keeps admitted origin work capped, with alerts and a kill switch.",
+      "Keep the local buckets but divide the limit by the number of pods at startup, since 100 divided by 40 is 2.5 requests per second per pod, so the sum stays at 100 per second. This is correct as long as traffic is spread evenly and pods never scale in or out.",
+      "Count requests in the access logs after the fact and bill the partner for any overage, which keeps the gateways stateless and avoids putting a runtime limit in the request path."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: raising the per-pod limit makes the ceiling worse at 40 pods, and disabling the limiter removes protection for every other client during the sale.",
+      "Correct: one shared bucket per key lets any key use its full quota wherever its traffic lands, and it keeps working as the fleet scales. Failing open is a deliberate, service-specific choice here, and it is acceptable only because a separate shedder or bounded local limiter still caps origin work during a store outage.",
+      "Wrong: a static split of 40 pods by 2.5 requests per second each keeps the aggregate at 100 requests per second, but it wastes capacity under uneven traffic, since a key concentrated on a few pods is capped near 2.5 per pod, and it becomes wrong as soon as the autoscaler changes fleet membership without redistributing the startup-only allocation.",
+      "Wrong: billing after the fact does not limit the request rate, and the requirement is to protect the search cluster during the sale, which only a limiter in the request path can do."
+    ],
+    "explanation": "A rate limit is a shared budget. A token bucket holds up to a fixed number of tokens, refills at a steady rate, and rejects a request when no token is available. If each of 40 pods keeps its own bucket at 100 requests per second, the client's effective limit becomes up to 40 times 100, which is 4,000 requests per second when the load balancer spreads the client across every pod. The observed 3,600 requests per second fits that ceiling, and the near-absence of 429 responses shows that no single pod ever saw its own bucket empty.\n\nThe obvious patch is a static split of 100 across 40 pods, or 2.5 requests per second each. It keeps the aggregate at 100, but it fails the stated requirement. A key concentrated on a few pods is capped near 2.5 per pod, so it cannot use its full quota, and the split is fixed at startup. When the autoscaler changes fleet membership, the allocation stays wrong until something redistributes it, and nothing does. A dynamic fleet needs one counter per key, not a division of the limit.\n\nTo confirm, count the pods that carry the key's traffic, for example with kubectl get pods -l app=gateway, and compare the observed rate with pods multiplied by the per-pod limit. Check 429 rates per pod and per key. The design answer is one counter per key shared by all pods, usually a token bucket in a fast central store such as Redis, which costs an extra network hop and a dependency. When that store fails, fail open or fail closed is a service-specific availability and safety decision, not a default. Here, failing open is acceptable only for contractual quota enforcement, and only while an independent health-based load shedder or a bounded emergency local limiter keeps admitted origin work within capacity. Otherwise the service should fail closed or shed. Alert on store errors and keep a kill switch, because a fail-open limiter stops limiting.",
+    "commands": [
+      "kubectl -n search get pods -l app=gateway -o wide",
+      "curl -s -o /dev/null -w '%{http_code}' -H 'X-Api-Key: partner-7' 'https://api.example.com/v1/search?q=test'",
+      "redis-cli -h ratelimit-redis INFO stats"
+    ],
+    "tags": [
+      "rate-limiting",
+      "token-bucket",
+      "fail-open",
+      "distributed-counters",
+      "api-gateway"
+    ],
+    "sources": [
+      {
+        "title": "Scaling your API with rate limiters",
+        "url": "https://stripe.com/blog/rate-limiters"
+      }
+    ],
+    "flow": {
+      "title": "Per-pod buckets multiply the limit",
+      "steps": [
+        {
+          "t": "Partner at 3,600 requests per second",
+          "d": "Traffic is far above the 100 per second contract during the flash sale.",
+          "k": "check"
+        },
+        {
+          "t": "Almost no 429 responses",
+          "d": "No single pod sees its own bucket empty, so the limit never fires.",
+          "k": "check"
+        },
+        {
+          "t": "40 pods times 100 per second",
+          "d": "Spread evenly, the client can reach up to 4,000 requests per second.",
+          "k": "bad"
+        },
+        {
+          "t": "Count pods and test a known key",
+          "d": "List the gateway pods and check the status code for a test key.",
+          "k": "cmd"
+        },
+        {
+          "t": "Central bucket per key",
+          "d": "All pods drain one shared counter, so any key gets its quota across the fleet.",
+          "k": "ok"
+        },
+        {
+          "t": "Bounded fail-open with origin cap",
+          "d": "Fail open for quota only while a shedder or local limiter caps origin work.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E21",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "Stale leader writes after a long garbage collection pause",
+    "scenario": "A firmware batch scheduler elects one leader through a lock service that grants a 30 second lease. The leader checks that it still holds the lease and then starts writing a rollout manifest to a storage service. A 45 second stop-the-world garbage collection pause freezes the whole process after that check. The lease expires during the pause, a second scheduler instance takes the lock and writes a new manifest for the same shards. When the first process wakes up, it finishes its older write, and the storage service ends up holding the stale manifest for two shards.",
+    "question": "Which change stops the stale leader's late write from corrupting the manifest, and why is renewing the lease not enough?",
+    "options": [
+      "Shorten the lease to 2 seconds so that no garbage collection pause can outlast it, and add a retry loop that rechecks the lock before every write, so a stale leader always notices it has lost the lock first. The retry loop would also back off and log each failed check so that operators can see the churn.",
+      "Issue each acquisition a token from a durable, linearizable counter that never resets, even if the lock object is recreated, and have the storage service compare the token atomically at each write, rejecting any write whose token is older than the highest it has accepted.",
+      "Set a 10 minute lease so the leader is never evicted during a pause, and replace the lock service with a shared file that every scheduler reads, since a file has no lease to expire. Every scheduler would then read the same file on each cycle, which adds a shared bottleneck and no ordering.",
+      "Send lease heartbeats every second from a separate thread, since a healthy heartbeat keeps the lock held and the leader will know it is safe to write. Operators would see steady heartbeat traffic in the logs and assume the lock was healthy during the whole incident, even while the process was frozen."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: a short lease still expires during any pause longer than itself, and rechecking the lock before the write does not help, because the pause can fall between the check and the write.",
+      "Correct: a token that never goes backwards, compared atomically at the protected storage, lets the store refuse the stale holder even though the stale holder does not know it lost the lock. A lease alone cannot tell a stale holder from a current one.",
+      "Wrong: a longer lease only delays the problem, and a shared file gives no fencing, so an old leader that wakes up can still write after a longer pause.",
+      "Wrong: a stop-the-world pause stops every thread, including the heartbeat thread, and a heartbeat tells the lock service about the client, not whether the storage service will accept a late write."
+    ],
+    "explanation": "A lease is a promise that expires, which lets a crashed client release a lock without help. The difficulty is that a client can pause while it still believes it holds the lease. A long garbage collection pause is enough. From the scheduler's view nothing happened, but in real time the lease ran out and a second leader was elected. Both processes now believe they are the leader, and both can write. Renewing the lease does not help, because the paused process cannot renew while it is frozen and cannot know that it has been frozen.\n\nFencing fixes this at the protected resource. Every acquisition returns a token from a durable, linearizable sequence, and the number must never go backwards, even when the lock object is deleted and recreated. Every write carries its token, and the storage service compares it atomically with the highest token it has accepted, rejecting any smaller one. For example, the old holder holds token 100 and pauses. The lock is then deleted and recreated, and the next acquisition must get a token above 100, such as 101. When the old holder wakes and writes with token 100, storage has already accepted 101, so the write is rejected.\n\nTo confirm, correlate the GC pauses with the lease holder history, for example with jstat -gcutil on the scheduler process during the incident, and check the storage service for two writers with overlapping time ranges. The Kubernetes Lease object in the commands is useful for diagnosis: it records a holder and a leaseTransitions counter. Do not treat leaseTransitions as a fencing guarantee. It is maintained by the client or a controller rather than by the protected storage, it is not a durable monotonic sequence across Lease deletion and recreation, and arbitrary clients can write it. Pair the fix with GC tuning, pause alerts and lease durations that fit the pause budget, but rely on the storage-side token check for correctness.",
+    "commands": [
+      "jstat -gcutil <scheduler-pid> 1000 10",
+      "kubectl -n firmware get lease scheduler-leader -o yaml",
+      "kubectl -n firmware logs statefulset/scheduler --since=1h"
+    ],
+    "tags": [
+      "leases",
+      "fencing-token",
+      "gc-pause",
+      "distributed-locks",
+      "split-brain"
+    ],
+    "sources": [
+      {
+        "title": "How to do distributed locking \u2014 Martin Kleppmann's blog",
+        "url": "https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html"
+      }
+    ],
+    "flow": {
+      "title": "Lease expiry during a GC pause",
+      "steps": [
+        {
+          "t": "Leader checks lease, then pauses",
+          "d": "A 45 second stop-the-world pause freezes the process after the lease check.",
+          "k": "check"
+        },
+        {
+          "t": "Lease expires, second leader elected",
+          "d": "The 30 second lease runs out and another instance takes the lock.",
+          "k": "check"
+        },
+        {
+          "t": "Old leader wakes and writes",
+          "d": "The stale write lands, and storage holds an old manifest for two shards.",
+          "k": "bad"
+        },
+        {
+          "t": "Correlate pauses with holder history",
+          "d": "Match GC pauses, lease holders and writes; leaseTransitions is diagnostic only.",
+          "k": "cmd"
+        },
+        {
+          "t": "Durable token per acquisition",
+          "d": "Each new holder gets a token above every earlier one, even after lock recreation.",
+          "k": "ok"
+        },
+        {
+          "t": "Storage compares token atomically",
+          "d": "Writes below the highest accepted token are refused, so the late write fails.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E22",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "Yahoo-style",
+    "title": "Backfill with 64 workers slows the checkout path",
+    "scenario": "A data team starts a backfill that recomputes 18 months of mailbox quota history by reading the primary orders database with 64 parallel workers, each fetching 5,000 row pages. The job starts at 13:00 and the primary's CPU rises from 40 to 95 percent. Checkout queries begin to time out, and the on-call team sees connection pool waits. The data team asks whether the backfill can simply run with 64 workers all night to finish by morning.",
+    "question": "What is the best way to run this backfill so that checkout is protected and the job still completes?",
+    "options": [
+      "Stop the checkout service during the backfill so the database has full capacity, then restart checkout once the job reports that it is done, to avoid any competition for connections.",
+      "Run the 64 workers unchanged on the primary during the day, since checkout is a light query and the database will rebalance its load by itself once the backfill has finished.",
+      "Increase the database connection pool to 500 and set the statement timeout to zero, so the backfill never fails midway and checkout queries wait their turn in the queue.",
+      "Point the backfill at a read replica, cap concurrency and rows per second with a throttle, pause automatically when the replica's replay position falls behind the primary's captured WAL position by more than a set number of bytes or when primary CPU crosses a threshold, and run in the off-peak window at lower priority than checkout."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: stopping checkout to free the database sacrifices the business function to protect a batch job, which is the wrong priority. The fix is to shape the batch load, not the revenue path.",
+      "Wrong: a database does not rebalance load on its own, and 64 parallel scans on the primary are the cause of the CPU jump. The misconception is that a light query stays light under contention.",
+      "Wrong: a bigger pool lets more queries run in parallel and overloads the primary further, and a zero statement timeout removes the safety net that stops runaway queries.",
+      "Correct: a replica moves the read load off the primary, a throttle caps the rate, and a pause keyed to a byte-based replay position, not to idle time, protects the serving path. Off-peak timing and lower priority stop the backfill from crowding checkout."
+    ],
+    "explanation": "A backfill is a load problem of its own. Sixty-four workers each reading 5,000 row pages keep the database busy with long scans, which compete for CPU, buffers and connections with the short queries that checkout needs. Checkout is latency sensitive, so it times out as soon as its queries wait behind the scans. The primary serves the live path, so it is the wrong place for this work. A bigger pool or no timeout only lets more of the same work run at once.\n\nTo confirm, check the primary's connection states during the backfill, for example with select state, count(*) from pg_stat_activity group by state, and watch the CPU track the number of backfill workers. For replication progress, compare positions rather than times. Capture the primary's current WAL position with pg_current_wal_lsn(), read pg_last_wal_replay_lsn() on the replica, and take pg_wal_lsn_diff of the two to get the bytes behind. The older indicator, now() minus pg_last_xact_replay_timestamp(), is only an activity-dependent indicator. It grows on an idle standby that is fully caught up and depends on clocks agreeing across hosts, so it must not be the pause trigger. The replay_lag column in pg_stat_replication is measured from acknowledgments and is not a catch-up-time estimate. A heartbeat row committed periodically on the primary and read on the replica gives a time-based threshold when one is needed.\n\nThe safe design sets clear limits. Read from a replica so the primary keeps its capacity for checkout. Cap concurrency and rows per second. Pause when the byte-based replay gap exceeds a set threshold or when primary CPU crosses a threshold, and resume automatically when both recover, so an idle, fully caught-up replica never triggers a pause. Schedule the job off-peak at lower priority than the serving path, and accept a slower run that still finishes by an agreed date. Scheduling is the right lever here, not more load.",
+    "commands": [
+      "psql -h orders-primary -c 'select pg_current_wal_lsn();'",
+      "psql -h orders-replica -c 'select pg_last_wal_replay_lsn();'",
+      "psql -h orders-primary -c 'select state, count(*) from pg_stat_activity group by state;'"
+    ],
+    "tags": [
+      "backfill",
+      "throttling",
+      "read-replica",
+      "load-shedding",
+      "batch-priority"
+    ],
+    "sources": [
+      {
+        "title": "Avoiding insurmountable queue backlogs | AWS Builder Center",
+        "url": "https://builder.aws.com/content/3EuRcgkTP1MI0c7zM8W6HL3WIqA/avoiding-insurmountable-queue-backlogs"
+      },
+      {
+        "title": "Google SRE - Cascading Failures: Reducing System Outage",
+        "url": "https://sre.google/sre-book/addressing-cascading-failures/"
+      }
+    ],
+    "flow": {
+      "title": "Backfill starves checkout",
+      "steps": [
+        {
+          "t": "Primary CPU rises from 40 to 95%",
+          "d": "The 13:00 backfill with 64 workers starts competing with checkout.",
+          "k": "check"
+        },
+        {
+          "t": "Checkout queries time out",
+          "d": "Short queries wait behind long scans and the pool shows waits.",
+          "k": "check"
+        },
+        {
+          "t": "Plan: 64 workers all night",
+          "d": "Full concurrency on the serving primary repeats the overload.",
+          "k": "bad"
+        },
+        {
+          "t": "Capture primary WAL, read replay",
+          "d": "Compare the primary's WAL position with the replica's replay position in bytes.",
+          "k": "cmd"
+        },
+        {
+          "t": "Replica, throttle, byte-based pause",
+          "d": "Read from a replica and pause when the byte gap or primary CPU crosses a limit.",
+          "k": "ok"
+        },
+        {
+          "t": "Off-peak, lower priority",
+          "d": "Run in the off-peak window so checkout keeps its share of capacity.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E23",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "Dead-letter queue fills after a single transient failure",
+    "scenario": "An order-events queue is a standard SQS queue with a dead-letter queue, and its redrive policy sets maxReceiveCount to 1. A downstream timeout during one busy minute made the first receive of many valid orders fail, so each of them was moved to the DLQ at once. The DLQ alarm fired about 200 times in an hour. One message in that batch had been sent three days earlier, during a backlog. Its SentTimestamp attribute still records that original send time, and the team does not yet know how much retention remains for it.",
+    "question": "What is the most accurate diagnosis, and which change fixes the problem without losing orders?",
+    "options": [
+      "A maxReceiveCount of 1 sends a message to the DLQ after a single failed receive, so a transient failure is dead-lettered. Raise maxReceiveCount to several attempts with backoff, make the consumer idempotent so retries do not double apply orders, and size the DLQ retention to cover the source retention plus the investigation window, since expiry follows the original enqueue time.",
+      "The DLQ retention is too short, so messages are deleted before anyone reads them; raise the DLQ retention to 14 days and the alarm will stop firing, since messages will no longer expire while they wait.",
+      "The consumer must delete each message before processing it, so the fix is to switch to delete on receipt and accept the message loss that follows from a crash during processing. Teams would also drop the visibility timeout entirely, so that a slow consumer never sees a message come back to it. Those changes would also let a stuck message stay invisible to every consumer until the next deploy, which the team would only notice from the customer complaints.",
+      "The DLQ alarm is noise from a one-minute spike, so the fix is to delete it and check the DLQ only when a customer complains, since messages parked there are not a reliable signal of lost orders."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: a threshold of one dead-letters any message that fails once, including transient failures. More attempts, an idempotent consumer, and a DLQ retention sized from the original enqueue time fix the cause.",
+      "Wrong: DLQ retention controls when messages expire, not why they arrived there, and the alarm is driven by the redrive threshold of one receive, so longer retention does not stop the dead-lettering.",
+      "Wrong: deleting before processing trades a visible failure for silent loss and does not address the redrive threshold, which is what sends valid orders to the DLQ in the first place.",
+      "Wrong: messages in the DLQ are valid unprocessed orders, not noise, so deleting the alarm hides lost work; the spike is the signal that the redrive threshold is wrong."
+    ],
+    "explanation": "Redrive moves a message to the dead-letter queue when its receive count passes the configured maximum. The count rises each time a consumer receives the message without deleting it. This is a standard queue. With maxReceiveCount set to 1, the first failed receive is already past the limit, so a one minute timeout is enough to dead-letter every order that was in flight. The orders were valid. The consumer was too slow for one busy minute, and the threshold turned a transient failure into a permanent move.\n\nRetention is the second clock, and it does not restart when a message moves. A message moved to a DLQ keeps its original enqueue timestamp, and expiry is computed from that timestamp. A DLQ retention period shorter than the source queue's retention can therefore expire orders sooner than the team expects, and a message that spent days in a backlog has less time left than its arrival in the DLQ might suggest. Remaining time should be computed from the SentTimestamp attribute, not from when the message arrived in the DLQ. To set the DLQ retention, use at least the source queue's retention plus the investigation window.\n\nTo confirm, read the redrive policy and the retention period of the source queue, and read the retention period and visible message count of the DLQ. For each message to be recovered, read its SentTimestamp with a short visibility timeout, so the receive holds the message only briefly, and compute the remaining retention from that value. Match the spike with the downstream timeout in the consumer logs. The fix raises maxReceiveCount so transient failures get several attempts with a backoff, and makes the consumer idempotent so a retry does not repeat a partial effect. Only then move the dead-lettered messages back to the source queue, and only once the downstream service is healthy. Keep the DLQ alarm, since it still catches genuine poison messages.",
+    "commands": [
+      "aws sqs get-queue-attributes --queue-url <source-queue-url> --attribute-names RedrivePolicy MessageRetentionPeriod",
+      "aws sqs get-queue-attributes --queue-url <dlq-url> --attribute-names ApproximateNumberOfMessages MessageRetentionPeriod",
+      "aws sqs receive-message --queue-url <dlq-url> --max-number-of-messages 1 --visibility-timeout 5 --attribute-names SentTimestamp",
+      "kubectl -n orders logs deploy/order-consumer --since=1h | grep -i timeout"
+    ],
+    "tags": [
+      "dead-letter-queue",
+      "redrive",
+      "idempotency",
+      "retries",
+      "message-queues"
+    ],
+    "sources": [
+      {
+        "title": "Using dead-letter queues in Amazon SQS - Amazon Simple Queue Service",
+        "url": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html"
+      }
+    ],
+    "flow": {
+      "title": "One busy minute fills the DLQ",
+      "steps": [
+        {
+          "t": "Downstream timeout for one minute",
+          "d": "Consumers time out on the first receive of many valid order messages.",
+          "k": "check"
+        },
+        {
+          "t": "DLQ alarm fires about 200 times",
+          "d": "Each valid order is moved to the DLQ after one failed receive.",
+          "k": "check"
+        },
+        {
+          "t": "maxReceiveCount of 1",
+          "d": "The first failed receive is already past the threshold, so redrive triggers.",
+          "k": "bad"
+        },
+        {
+          "t": "Read policy, retention and SentTimestamp",
+          "d": "Check the redrive policy, both retention periods, and SentTimestamp of messages to recover.",
+          "k": "cmd"
+        },
+        {
+          "t": "Raise threshold, add backoff",
+          "d": "Give transient failures several attempts instead of one.",
+          "k": "ok"
+        },
+        {
+          "t": "Idempotent consumer, retention sized, redrive",
+          "d": "Make retries safe, size DLQ retention from the original enqueue time, then redrive once healthy.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E24",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "Read replica shows the old shipping address after a save",
+    "scenario": "A storefront account page reads from a PostgreSQL read replica to offload the primary. After a user saves a new shipping address, the write commits on the primary and the user is redirected to the account page, which reads from the replica. At peak the replica's replay position falls a few tens of megabytes behind the primary's WAL position, and a heartbeat row committed every second on the primary shows 1.5 to 4 seconds of delay. About one account page in twenty shows the old address right after a save.",
+    "question": "What is the most appropriate fix for read-your-writes after a save, without sending every read to the primary?",
+    "options": [
+      "Lower wal_sender_timeout so that the replica is never more than 100 milliseconds behind, and keep the routing unchanged, since a faster timeout bounds the replay lag at peak. Operators would also see fewer disconnect alarms on the replication dashboard, which they would treat as proof the replicas were keeping up.",
+      "Set the browser cache of the account page to one hour so users see a consistent copy, and retry the account read after ten seconds in case the replica has caught up by then. Support staff could then tell customers that the page is consistent for the whole hour.",
+      "After the commit, record the primary's current WAL position and have the account read wait until the replica has replayed to that position, for example with WAIT FOR LSN on PostgreSQL 19, or fall back to the primary when the replica has not caught up.",
+      "Set synchronous_commit to off on the primary so that writes are acknowledged before replicas apply them, which makes every replica show the new address as soon as the commit returns."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: wal_sender_timeout controls how long a replication connection can be idle before it is treated as dead; it does not bound replay lag, and asynchronous replication can still be seconds behind at peak.",
+      "Wrong: a browser cache or a timed retry does not make the replica catch up; the user can see the stale address for the whole cache lifetime, and a retry delay has no guaranteed bound.",
+      "Correct: capturing the commit position and waiting for the replica to replay past it gives read-your-writes without synchronous replication. Falling back to the primary covers the case where the replica has not caught up.",
+      "Wrong: synchronous_commit set to off makes the commit return before the local WAL flush, and it does not make replicas apply changes first, so the stale read remains possible."
+    ],
+    "explanation": "Streaming replication ships WAL from the primary to the standby, which replays it. Between the commit on the primary and the replay on the standby there is a window, and a read that lands inside it sees old data. At peak the replay queue grows, so the window grows as well. The redirect after a save makes the window visible, because the user reads again immediately. Replication works as designed; the application assumed that a read after a write would see the write.\n\nTo confirm, measure replay progress by position rather than by time. Right after the save, read pg_current_wal_lsn() on the primary and pg_last_wal_replay_lsn() on the standby. If the replay position is at or beyond the captured position, the new address is visible. Take pg_wal_lsn_diff of the two positions to see the byte gap during peak. Avoid now() minus pg_last_xact_replay_timestamp() as the lag measure. It grows on an idle standby that is fully caught up and depends on synchronized clocks, so it is only an activity-dependent indicator. The replay_lag column in pg_stat_replication is measured from acknowledgments, so it is not a catch-up-time estimate either. The heartbeat row in the scenario gives a time-based view, and it should be read as an approximation.\n\nThe fix makes the read depend on the write. After the commit, the application records the primary's WAL position for that session, and the account read waits until the standby has replayed to that position. WAIT FOR LSN, documented for PostgreSQL 19, performs the wait on the server; on earlier versions the application can poll pg_last_wal_replay_lsn() with a short bound. If the wait times out, the read goes to the primary. Only the session that just wrote pays the cost, so the replica still carries the rest of the read load.",
+    "commands": [
+      "psql -h account-primary -c 'select pg_current_wal_lsn();'",
+      "psql -h account-replica -c 'select pg_last_wal_replay_lsn();'",
+      "psql -h account-primary -c 'select client_addr, state, replay_lag from pg_stat_replication;'"
+    ],
+    "tags": [
+      "postgresql",
+      "replication-lag",
+      "read-your-writes",
+      "read-replicas",
+      "consistency"
+    ],
+    "sources": [
+      {
+        "title": "PostgreSQL: Documentation: 19: 26.2. Log-Shipping Standby Servers",
+        "url": "https://www.postgresql.org/docs/current/warm-standby.html"
+      }
+    ],
+    "flow": {
+      "title": "Save, redirect, stale address",
+      "steps": [
+        {
+          "t": "Old address on about 1 in 20 loads",
+          "d": "Right after a save, the account page reads the old shipping address.",
+          "k": "check"
+        },
+        {
+          "t": "Replay falls a few tens of MB behind",
+          "d": "A heartbeat row shows 1.5 to 4 seconds, so the redirect read lands in the window.",
+          "k": "check"
+        },
+        {
+          "t": "Read goes to replica unconditionally",
+          "d": "No check ties the read to the write that just committed on the primary.",
+          "k": "bad"
+        },
+        {
+          "t": "Compare WAL position with replay",
+          "d": "Read the primary's WAL position and the replica's replay position, in bytes.",
+          "k": "cmd"
+        },
+        {
+          "t": "Record WAL position after commit",
+          "d": "Keep the commit's WAL position with the session that just saved.",
+          "k": "ok"
+        },
+        {
+          "t": "Wait for replay, fall back if needed",
+          "d": "Wait until replay passes that position, or read the primary on timeout.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E25",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "Tracking parameters in the image URL collapse the CDN hit ratio",
+    "scenario": "A retail product-image CDN saw its hit ratio fall from 94 percent to 41 percent during a marketing campaign. The campaign appended utm_source, utm_medium and a random session token to image URLs, and the cache key includes the full query string, so each visitor creates separate cache entries. Origin image requests rose from 2,000 to 38,000 per minute. An engineer then ran a purge-everything call that returned HTTP 200, and the team assumed the problem was fixed, yet origin traffic stayed high.",
+    "question": "Which action addresses both the falling hit ratio and the false belief that the problem was fixed?",
+    "options": [
+      "Purge the full zone every five minutes so that the cache always starts from empty, and treat the 200 response as proof that every edge node evicted the old copies.",
+      "Disable the CDN for product images until the campaign ends, so the origin serves all traffic directly and the hit ratio stops mattering for this period.",
+      "Exclude tracking and session parameters from the cache key for image paths, purge only the affected paths, and verify eviction by requesting the asset and reading the CDN cache status header rather than trusting the purge response code.",
+      "Add origin servers until the cluster can absorb 38,000 image requests per minute, and leave the cache key alone since the tracking parameters are needed for analytics."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: repeated full purges empty the cache on every run and send every request to the origin, and a 200 response only shows that the purge request was received, not that eviction happened.",
+      "Wrong: removing the cache sends all image traffic to the origin, which is the load the CDN exists to absorb, so it trades a cache key bug for an outage.",
+      "Correct: removing unique parameters from the key restores sharing, a targeted purge limits the damage, and checking the cache status header on a re-request confirms eviction rather than assuming it.",
+      "Wrong: more origin servers treats the symptom at higher cost, and the tracking tokens still fragment the cache, so every new visitor still creates a new cache entry."
+    ],
+    "explanation": "A CDN stores each object under a cache key, and the default key includes the scheme, host and full query string. A URL with a per-visitor session token therefore becomes a new object for every visitor, and the hit ratio falls toward zero for that object while the origin sees each request. Campaign parameters such as utm_source do not change the image bytes, but they still create separate entries. The sudden drop from 94 to 41 percent points at the key, not at the origin's capacity.\n\nTo confirm, compare requests for the same image with different query strings and read the cache status header. For example, curl -sI on an image URL with and without the tracking parameters, and grep the status header, shows whether each variant is a hit or a miss. The hit ratio by path, rather than in total, shows which URL pattern is responsible. Also check the number of distinct query strings for the image paths in the logs.\n\nThe fix has two parts. Use a custom cache key that drops the parameters that do not change content, because a custom key can lower the hit rate if it removes parameters that do matter, so limit it to the image paths and verify. Then purge the affected paths rather than the whole zone, since a full purge sends every request to the origin at once. Finally, verify with a re-request. A purge API call that returns 200 only confirms the request was received. The cache status header on a fresh request shows whether the edge served a hit or a miss.",
+    "commands": [
+      "curl -sI 'https://images.example.com/p/12345.jpg?utm_source=mail&sid=abc' | grep -i cf-cache-status",
+      "curl -sI 'https://images.example.com/p/12345.jpg' | grep -i -E 'cf-cache-status|age'",
+      "kubectl -n media logs deploy/image-origin --since=5m"
+    ],
+    "tags": [
+      "cdn",
+      "cache-key",
+      "purge",
+      "hit-ratio",
+      "query-string"
+    ],
+    "sources": [
+      {
+        "title": "Cache Keys \u00b7 Cloudflare Cache (CDN) docs",
+        "url": "https://developers.cloudflare.com/cache/how-to/cache-keys/"
+      },
+      {
+        "title": "Purge cache \u00b7 Cloudflare Cache (CDN) docs",
+        "url": "https://developers.cloudflare.com/cache/how-to/purge-cache/"
+      }
+    ],
+    "flow": {
+      "title": "Tracking tokens fragment the CDN",
+      "steps": [
+        {
+          "t": "Hit ratio falls from 94% to 41%",
+          "d": "Origin image requests jump from 2,000 to 38,000 per minute.",
+          "k": "check"
+        },
+        {
+          "t": "Per-visitor query strings",
+          "d": "utm and session parameters are in the cache key, so each visitor gets an entry.",
+          "k": "bad"
+        },
+        {
+          "t": "Full purge returned 200",
+          "d": "The 200 only shows the request was received, and origin load stayed high.",
+          "k": "bad"
+        },
+        {
+          "t": "Compare cache status for variants",
+          "d": "Request the same image with and without parameters and read the status header.",
+          "k": "cmd"
+        },
+        {
+          "t": "Drop non-content parameters from key",
+          "d": "Use a custom key for image paths that ignores tracking and session tokens.",
+          "k": "ok"
+        },
+        {
+          "t": "Targeted purge, then re-request",
+          "d": "Purge affected paths only and confirm eviction with a fresh request.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E26",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "Yahoo-style",
+    "title": "Modulo placement remaps most keys when the cache grows by one node",
+    "scenario": "A cache tier of 8 nodes picks a node for each key by hashing the key and taking the result modulo the node count. Operators added a ninth node during a traffic peak. Nearly every key now maps to a different node, the cache hit ratio fell from 92 percent to 11 percent for several minutes, and the database behind the cache took a surge of reads. A proposal to switch to a consistent hash ring with virtual nodes is under review.",
+    "question": "Which statement best explains the churn, and what design limits it when the cache grows?",
+    "options": [
+      "Modulo placement remaps most keys when the node count changes, since a key's residue mod 8 and mod 9 usually differ. A consistent hash ring with virtual nodes moves only the keys in the ranges the new node takes, about one ninth here, spread across many neighbours, and a gradual warm-up of the new node limits the surge further.",
+      "The new node has less memory than the others, so the cache forces keys out of every other node; the fix is to buy identical hardware for every node and keep the modulo placement as it is. The new node would also need to be sized to hold the same share of keys as its peers, and that sizing would need repeating every time the tier grows.",
+      "Each application process hashes keys with a random salt chosen at start-up, so each instance uses a different ring; the fix is to fix the salt in configuration and keep the modulo placement while the cache grows. Each instance would also log its salt at start-up so that the mismatch could be found quickly in the logs during the next incident, which is a useful check for any future cluster change.",
+      "The cache uses LRU eviction, which removes hot keys whenever a node joins the tier; the fix is to switch to LFU eviction and expire every key after one minute so that no hot key stays too long."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: changing the node count changes the mapping for most keys under modulo placement. A ring moves only the keys that fall in the new node's ranges, and spreading those ranges over many virtual nodes limits the warm-up load.",
+      "Wrong: memory size does not push keys out of other nodes under modulo placement; the churn comes from changing the mapping function, and identical hardware would not stop the remapping.",
+      "Wrong: a random salt per process would break lookups from the first request, not appear when a node is added, so it does not explain the timing and fixing the salt does not reduce churn.",
+      "Wrong: the eviction policy decides which keys are dropped when memory is full, not which node owns a key, so with modulo placement adding a node remaps keys whether the tier uses LRU or LFU."
+    ],
+    "explanation": "A cache works only while requests land on the node that holds the value. With modulo placement, a key goes to hash(key) mod N. Changing N from 8 to 9 changes the result for most keys, because a value that is the same mod 8 and mod 9 is rare. Take keys mod 72: the residues agree only for 0 through 7, which is 8 out of 72, or about one in nine. So roughly eight in nine keys move to a different node, and each move is a miss on the new node followed by a read from the database. Hit ratio falls to nearly zero for the whole tier at once.\n\nTo confirm, measure the hit ratio and key count per node before and after the change, for example with redis-cli INFO stats on each node and the keyspace hit and miss counters. If most keys moved, the database read rate should rise by about the same fraction as the misses. Check whether the tier uses modulo placement in the client library, since the mapping function, not the eviction policy, is what changed.\n\nA consistent hash ring places nodes and keys on a circle, and each key belongs to the next node clockwise. Adding a node takes over only the arc between it and its predecessor, roughly 1/(N+1) of the keys, which is about one ninth here. Virtual nodes give each physical node many small arcs, so the taken keys come from many neighbours rather than one, which spreads the warm-up load. Warming the new node gradually, with traffic shifted in steps, limits the surge further. This is reasoning about the mechanism, and the numbers depend on the hash and on how evenly the arcs fall.",
+    "commands": [
+      "redis-cli -h cache-01 INFO stats",
+      "redis-cli -h cache-09 DBSIZE",
+      "kubectl -n cache get statefulset cache-tier -o wide"
+    ],
+    "tags": [
+      "consistent-hashing",
+      "cache-churn",
+      "virtual-nodes",
+      "modulo-placement",
+      "scaling"
+    ],
+    "sources": [
+      {
+        "title": "Dynamo | Apache Cassandra Documentation",
+        "url": "https://cassandra.apache.org/doc/latest/cassandra/architecture/dynamo.html"
+      }
+    ],
+    "flow": {
+      "title": "Node added, keys remapped",
+      "steps": [
+        {
+          "t": "Hit ratio drops from 92% to 11%",
+          "d": "Right after the ninth node joins, most requests miss the cache.",
+          "k": "check"
+        },
+        {
+          "t": "Database read surge",
+          "d": "Every miss becomes a database read while the tier warms.",
+          "k": "check"
+        },
+        {
+          "t": "Modulo: about 8 in 9 keys move",
+          "d": "Changing the divisor from 8 to 9 remaps nearly every key.",
+          "k": "bad"
+        },
+        {
+          "t": "Compare hit counters per node",
+          "d": "Read keyspace hits and misses per node and the key counts.",
+          "k": "cmd"
+        },
+        {
+          "t": "Ring with virtual nodes",
+          "d": "A new node takes only the arcs it owns, roughly one ninth of the keys.",
+          "k": "ok"
+        },
+        {
+          "t": "Warm new node in steps",
+          "d": "Shift traffic to the new node gradually to limit the database surge.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E27",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "One slow dependency exhausts the checkout connection pool",
+    "scenario": "A checkout service calls four downstream services (pricing, tax, fraud and loyalty) through one shared HTTP client with a pool of 100 connections and no per-service limits. The loyalty service begins responding in 30 seconds instead of 50 milliseconds. Within six minutes all 100 connections are waiting on loyalty, and pricing and tax calls queue behind them, so checkout fails for every customer even though pricing and tax are healthy.",
+    "question": "Which design best contains the damage from the loyalty slowdown?",
+    "options": [
+      "Increase the shared pool to 1,000 connections, so the slow loyalty calls cannot exhaust the pool before the timeout fires. Each connection would simply stay open longer while waiting, and the pool would look healthy on the dashboards until the wait finally ends.",
+      "Retry each loyalty call three times immediately on timeout, so the slow service gets more chances to answer before checkout gives up. Retries would also be logged as successes once one of them returns, which hides the extra load from the dashboards.",
+      "Move checkout to a second region, since latency to loyalty will be lower from there and the pricing and tax calls will be served from the same region as checkout. The move would also need a new contract with the loyalty provider and a second set of checkout secrets.",
+      "Give each downstream dependency its own bounded connection pool with a short timeout, so calls to loyalty can use only loyalty's share and pricing and tax keep their own capacity."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: a bigger shared pool only delays exhaustion; at 30 seconds per call the extra connections are also held by loyalty, so the same blockage returns more slowly.",
+      "Wrong: immediate retries multiply the load on a slow dependency and hold more connections, so they make the shared pool exhaust faster.",
+      "Wrong: moving checkout to another region does not isolate the dependency, because the slow loyalty calls still reach checkout, and it does not change how a shared pool is divided.",
+      "Correct: partitioning resources per dependency is the bulkhead. A slow service fills only its own partition, so pricing and tax calls keep working and checkout can degrade when loyalty is isolated."
+    ],
+    "explanation": "A shared resource is only as available as its slowest user. Here the connection pool is shared by four downstream calls. Loyalty takes 30 seconds per call, so each loyalty request holds a connection for 600 times longer than a normal 50 millisecond call. A modest share of traffic to loyalty therefore claims the whole pool. Pricing and tax then wait for a free connection even though their own services answer quickly. The failure travels sideways through the shared resource, not through a dependency chain.\n\nTo confirm, check whether the pool is saturated and whether the waiting requests are all bound for the slow service. Look at the latency of each downstream call separately, and at timeout errors in the checkout logs, for example with kubectl logs filtered for timeout. Time one call to loyalty directly, for example with curl and its time_total output, to confirm the slowness is in the dependency and not in checkout. A shared pool with no per-dependency limit is the design gap.\n\nThe bulkhead pattern partitions the resources so one failure affects only its own partition. Give each dependency its own bounded pool, with a short timeout that matches its latency budget, so loyalty can use at most its share. Checkout can then mark loyalty results as unavailable and continue with a degraded flow if the business rules allow it, while pricing and tax keep their connections. Sizing each partition is a capacity decision, and it should be tested by slowing one dependency in a staging environment.",
+    "commands": [
+      "kubectl -n checkout logs deploy/checkout --since=10m",
+      "kubectl -n checkout get deploy checkout -o wide",
+      "curl -s -o /dev/null -w '%{time_total}\\n' https://loyalty.internal.example.com/health"
+    ],
+    "tags": [
+      "bulkhead",
+      "connection-pool",
+      "isolation",
+      "timeouts",
+      "cascading-failure"
+    ],
+    "sources": [
+      {
+        "title": "Bulkhead Pattern - Azure Architecture Center | Microsoft Learn",
+        "url": "https://learn.microsoft.com/en-us/azure/architecture/patterns/bulkhead"
+      }
+    ],
+    "flow": {
+      "title": "Loyalty drains the shared pool",
+      "steps": [
+        {
+          "t": "Loyalty latency rises to 30 s",
+          "d": "The dependency that normally answers in 50 ms now takes 30 seconds.",
+          "k": "check"
+        },
+        {
+          "t": "All 100 connections wait on loyalty",
+          "d": "Within six minutes the shared pool is exhausted by the slow calls.",
+          "k": "bad"
+        },
+        {
+          "t": "Pricing and tax queue behind it",
+          "d": "Healthy calls fail because no connection is free for them.",
+          "k": "bad"
+        },
+        {
+          "t": "Time loyalty directly",
+          "d": "Measure the dependency's own response time to confirm the source.",
+          "k": "cmd"
+        },
+        {
+          "t": "Bounded pool per dependency",
+          "d": "Each downstream gets its own pool, so loyalty uses only its share.",
+          "k": "ok"
+        },
+        {
+          "t": "Short timeout, degrade loyalty",
+          "d": "Fail loyalty fast and keep pricing and tax on their own capacity.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E28",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "Kafka broker disk fills from uneven replica placement",
+    "scenario": "A four-broker Kafka cluster stores device telemetry. It uses the default log.retention.hours of 168 and no size limit, so retention is time based only. Topic firmware-crash has six partitions with replication factor 3, so its 18 replicas are spread over the brokers. Placement is uneven: broker 1 holds a replica of all six partitions, while brokers 2, 3 and 4 hold four each. The six partitions have approximately equal retained sizes, and no extra obsolete replicas remain. A producer bug doubled the topic's volume for two days. Broker 1's data disk is at 92 percent, while brokers 2 to 4 sit near 61 percent. min.insync.replicas is 2 and producers use acks=all. An on-call engineer proposes deleting segment files directly on the full disk.",
+    "question": "What is the safest first response, and what is the right long-term control?",
+    "options": [
+      "Delete the oldest .log and .index files in the partition directories on broker 1, since Kafka rebuilds its index from the remaining files and the cluster stays healthy while the disk is cleared.",
+      "Confirm replica placement, per-broker sizes and every consumer's committed offsets first; stop or throttle the faulty producer; then move replicas off broker 1 with a verified reassignment. Shorten retention only if the proposed earliest retained offset is at or below every consumer's committed offset and every required replay-start offset, with approval, or with the loss explicitly accepted or recoverable from a verified archive.",
+      "Set unclean.leader.election.enable to true on all brokers so broker 1 stops leading, which frees its disk without any data movement and has no effect on durability.",
+      "Lower min.insync.replicas to 1 so producers keep writing while the disk is full, and let the seven day retention window clear the disk over the next week. The on-call team would then be able to close the incident sooner, since writes would keep succeeding throughout the night. The team would also skip the reassignment step, since the disk would be quiet by morning and no one would need to verify the replica sets before closing the incident."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: deleting segment files by hand bypasses the broker's own log management, can corrupt the partition and its replica state, and removes data irreversibly without checking who still needs it.",
+      "Correct: checking placement, sizes and offsets first gives an accurate picture, stopping the producer removes the cause, and a verified reassignment moves bytes off broker 1 safely. Retention is shortened only when the proposed earliest retained offset clears every committed offset and replay need, or the loss is accepted or archived, because deleted records cannot be recovered from the topic.",
+      "Wrong: enabling unclean leader election can elect an out-of-sync replica and lose acknowledged data, and it does not move the replicas that fill the disk; it trades a disk problem for a data loss risk.",
+      "Wrong: lowering min.insync.replicas weakens the durability promised by acks=all and does not reduce disk use, and a week of retention is too slow for a disk at 92 percent."
+    ],
+    "explanation": "Kafka stores each partition as segment files on every broker that holds a replica. Leaders and followers both keep the full log, so the broker that stores the most bytes is the one holding the most replica data, not the one with the most leadership. Broker 1 holds six replicas and each peer holds four, which is 18 replicas in total (6 + 4 + 4 + 4 = 18). The six partitions have approximately equal retained sizes, so broker 1 stores about 1.5 times the bytes of a peer. On equal disks that matches 92 percent against about 61 percent, since 92 / 1.5 = 61.3. Time based retention is the only limit, so the extra data stays for 168 hours. The skew comes from replica placement, not from leadership.\n\nTo confirm, run df on broker 1 and on a peer. Describe firmware-crash with kafka-topics.sh to list each partition's replica set and leader, and count the replicas each broker holds. Use kafka-log-dirs.sh to get per-broker and per-partition sizes, and check the under-replicated partitions. Read the committed offsets of each consumer group that reads the topic, for example with kafka-consumer-groups.sh describe. Those offsets set the limit on what retention can safely remove.\n\nThe first safe step is to stop or throttle the faulty producer, so the extra inflow ends. Then relieve broker 1 with a verified partition reassignment that moves replicas to brokers with space, and add storage if needed. Do not delete segment files by hand, because the broker's own log management is the only safe deleter. Shortening retention is a separate, approval-gated step. Define B as the proposed earliest retained offset, so every offset below B is deleted. B must be at or below every relevant consumer's committed next-to-read offset and every required replay-start offset. A consumer committed at offset 100 with a proposed B of 150 blocks the reduction, because records 100 to 149 would be deleted before that consumer reads them, unless the loss is explicitly accepted or those records are recoverable from a verified archive. A proposed B of 80 passes the consumer check, but the archival and retention obligations must still be confirmed before approval. Keep acks=all and min.insync.replicas at 2 throughout.",
+    "commands": [
+      "df -h /var/lib/kafka",
+      "kafka-topics.sh --bootstrap-server broker:9092 --describe --topic firmware-crash",
+      "kafka-log-dirs.sh --bootstrap-server broker:9092 --describe --topic-list firmware-crash",
+      "kafka-consumer-groups.sh --bootstrap-server broker:9092 --describe --group firmware-analytics"
+    ],
+    "tags": [
+      "kafka",
+      "retention",
+      "disk-capacity",
+      "under-replication",
+      "partition-skew"
+    ],
+    "sources": [
+      {
+        "title": "Broker Configs | Apache Kafka",
+        "url": "https://kafka.apache.org/44/configuration/broker-configs/"
+      }
+    ],
+    "flow": {
+      "title": "Broker 1 disk fills from replica placement",
+      "steps": [
+        {
+          "t": "Broker 1 at 92%, peers near 61%",
+          "d": "On equal disks, broker 1 holds six replicas and each peer holds four, 18 in total.",
+          "k": "check"
+        },
+        {
+          "t": "Broker 1 stores about 1.5 times the bytes",
+          "d": "With equal partition sizes, the 6 to 4 placement gives a 1.5 ratio, not leadership.",
+          "k": "check"
+        },
+        {
+          "t": "Hand-deleting segment files",
+          "d": "Removing files outside the broker can corrupt replica state and loses data for good.",
+          "k": "bad"
+        },
+        {
+          "t": "Read placement, sizes and offsets",
+          "d": "Check replica sets, per-broker sizes and committed consumer offsets before any change.",
+          "k": "cmd"
+        },
+        {
+          "t": "Stop producer, verified reassignment",
+          "d": "End the extra inflow, then move replicas to brokers with space using a verified reassignment.",
+          "k": "ok"
+        },
+        {
+          "t": "Shorten retention only if B passes",
+          "d": "Shorten only when B is at or below every committed offset and replay need, with approval.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E29",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "Yahoo-style",
+    "title": "Hedged requests cut the tail but double-count impressions",
+    "scenario": "A search-suggest service fans out each query to replicas. Its p99 latency is 380 ms while the median is 12 ms; the slow tail comes from occasional garbage collection pauses and cold replicas. The client library supports hedging, and it was configured with a 40 ms hedging delay and up to two attempts. In staging the p99 fell to 90 ms. In production the hedges were not rare: for many requests the replicas served both the original and the hedge, both copies returned successfully, and replica CPU rose 35 percent. Failure-based retry throttling stayed healthy because almost no requests failed. The same client also sends a search impression write, which began double counting.",
+    "question": "What is the safest way to get the tail reduction without the side effects?",
+    "options": [
+      "Hedge every RPC after 5 ms, since the extra copies are cheap, and cancel the slower copy only when it is the first one to fail. Replicas would absorb the extra copies at no real cost, since the spare CPU sits idle most of the day, and the dashboards would show a steady tail.",
+      "Hedge only idempotent reads, set the delay from the measured hedge fraction near the observed tail percentile, cap attempts, add an independent hedge budget with utilization-based disablement, and cancel the rest after the first success.",
+      "Turn off the per-server throttle so that hedges are never disabled during load, which keeps the tail low during the peak hours. Operators could leave it off permanently, since peak traffic is the only time the tail matters, and the throttle would only add noise to the metrics.",
+      "Replace the search replicas with faster hardware and keep hedging off, because hedging always doubles the server work and cannot reduce tail latency in a healthy system. The new hardware would also need a separate capacity review and a fresh load test before the next sale."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: hedging after 5 ms sends a second copy to most requests, multiplying load well beyond the tail it fixes, and a failure-based throttle would not see it because both copies succeed.",
+      "Correct: hedging is restricted to repeat-safe reads, the delay comes from the measured hedge fraction, an independent budget and utilization ceiling bound the extra work, and cancelling after the first success limits duplicate execution. The failure-token throttle supplements these controls.",
+      "Wrong: the per-server throttle counts failures, so duplicate successful copies never trip it; turning it off removes even the failure-based protection, which is the wrong direction.",
+      "Wrong: hardware alone does not bound duplicate successful work, and hedging does not always double the work, because a delay near the tail limits the copies; the rare pauses that form the tail still need a bounded policy."
+    ],
+    "explanation": "Tail latency at scale is dominated by rare slow episodes, such as a GC pause or a cold replica, that are harmless at small scale and common across many requests. Hedging attacks the tail. If no response arrives within the hedging delay, the client sends a second copy to another replica and takes whichever answers first. The cost is extra work, and that work is the risk. Here both copies succeeded, so a retry throttle based on failure tokens, which falls on failures and recovers on successes, stayed full. The throttle could not see the extra successful work, and replica CPU rose 35 percent.\n\nTo confirm, measure the hedge fraction, meaning hedged attempts divided by total requests, for each method, from client metrics or logs. Choose the delay from that measurement and the observed tail percentile, so that only the slowest requests get a second copy. A delay of 5 ms, by contrast, hedges most requests, which is the load multiplier seen in production. Check the duplicate writes too: the impression write was hedged, so the server saw the same write twice. A method that cannot safely run twice cannot be hedged.\n\nThe safe design has five parts. Hedge only methods that are safe to run more than once, such as idempotent reads, and only where the client supports hedging and it is configured. Set the delay from the measured hedge fraction near the tail percentile. Cap the attempts and add an independent hedge budget, so extra attempts stop when they exceed a set share of traffic. Disable hedging when replica utilization crosses a ceiling, regardless of the failure tokens. Cancel outstanding attempts after the first success where the transport supports it. Load-test the policy: slow one replica group until its utilization crosses the ceiling while both attempts succeed, and confirm that hedging is reduced or disabled even though the failure tokens stay healthy. Failure-token throttling supplements these load controls and does not replace them.",
+    "commands": [
+      "kubectl -n search logs deploy/suggest-gateway --since=10m",
+      "kubectl -n search top pods -l app=suggest",
+      "curl -s -o /dev/null -w '%{time_total}\\n' 'https://suggest.internal.example.com/v1/suggest?q=test'"
+    ],
+    "tags": [
+      "hedging",
+      "tail-latency",
+      "idempotency",
+      "retries",
+      "load-amplification"
+    ],
+    "sources": [
+      {
+        "title": "The Tail at Scale",
+        "url": "https://research.google/pubs/the-tail-at-scale/"
+      },
+      {
+        "title": "proposal/A6-client-retries.md at master \u00b7 grpc/proposal \u00b7 GitHub",
+        "url": "https://github.com/grpc/proposal/blob/master/A6-client-retries.md"
+      }
+    ],
+    "flow": {
+      "title": "Hedging adds successful duplicate work",
+      "steps": [
+        {
+          "t": "p99 falls to 90 ms in staging",
+          "d": "Hedging at 40 ms looks good on the tail in the test environment.",
+          "k": "check"
+        },
+        {
+          "t": "Replica CPU up 35 percent",
+          "d": "Both copies succeed, so failure throttling never trips and the load rises.",
+          "k": "check"
+        },
+        {
+          "t": "Impression write hedged",
+          "d": "A non-repeatable write executes twice, so impressions double count.",
+          "k": "bad"
+        },
+        {
+          "t": "Measure hedge fraction and utilization",
+          "d": "Count hedged attempts per method and compare replica utilization with the ceiling.",
+          "k": "cmd"
+        },
+        {
+          "t": "Hedge repeat-safe reads with budget",
+          "d": "Restrict hedging to idempotent reads with a measured delay and an independent budget.",
+          "k": "ok"
+        },
+        {
+          "t": "Disable on utilization, load-test",
+          "d": "Turn hedging off above the utilization ceiling and load-test the policy before rollout.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "E30",
+    "cat": "scale",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "Flash-sale stock oversells because the decrement is a read-modify-write",
+    "scenario": "A flash sale has 500 units of a console. The order service reads the stock count from a DynamoDB item, subtracts one in application code, writes the new value back, and then writes the order record as a separate call. At peak, about 2,400 requests read the value 500 at nearly the same time, and roughly 1,900 orders succeed. The stock item ends at 499, yet 1,900 buyers received confirmations for 500 units. Clients also retried timed-out order calls, and because the order record and the decrement were separate writes, a retry could create a duplicate order and a second decrement.",
+    "question": "What change most directly prevents both the oversell and the duplicate orders?",
+    "options": [
+      "Raise the table's write capacity to 10,000 units so that each read-modify-write finishes before the next one starts, and retry every failed order automatically until it succeeds.",
+      "Cache the stock count in each web server for 30 seconds and decrement the cached copy, so that requests stop reaching the database during the sale.",
+      "Show buyers the stock count from eventually consistent reads and let checkout proceed as long as the displayed count is above zero, since the count refreshes every few seconds.",
+      "Put the stock decrement and the order record in one atomic DynamoDB TransactWriteItems call: a conditional update that decrements only while stock is at least one, plus a conditional put of the order keyed by the client's stable request key with attribute_not_exists, so a retry with the same key reads the recorded result and never decrements again."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: more write capacity does not serialize a read-modify-write, so 2,400 concurrent reads of 500 still race, and automatic retries of failed orders create more duplicates.",
+      "Wrong: a per-server cache lets each server sell its own copy of the 500 units, so the oversell grows with the number of servers and the database is no longer the source of truth.",
+      "Wrong: eventually consistent reads can return stale stock, and a displayed count is not a reservation, so checkout must check and decrement atomically when the order is written.",
+      "Correct: one transaction makes the decrement and the order record commit or fail together, and an attribute_not_exists condition on the request key turns a retry into a read of the recorded result. A timeout around commit is resolved by reading that key, not by sending a new decrement."
+    ],
+    "explanation": "A read-modify-write sequence is not atomic. Each request reads 500, computes 499 and writes 499. The roughly 2,400 requests that read the same value each believe they took a unit, and their writes overwrite one another, so the stored value reflects the last write rather than the number of sales. Here the application confirmed 1,900 units from a stock of 500, while the item reads 499. Separate writes for the decrement and the order add a second gap: a retry can repeat the decrement, repeat the order, or apply one without the other.\n\nTo confirm, read the item with a strongly consistent read and count the confirmed orders for the same SKU. A gap equal to the oversold quantity points to lost updates. Duplicate order records with the same client key point to retries that were not keyed. Check whether the order write and the stock write happen in separate calls, since that is where a crash can leave a decrement with no order.\n\nThe fix is one atomic write. A DynamoDB TransactWriteItems request applies all of its actions or none of them. Include a conditional update that decrements stock only if the stored value is at least one, and a conditional put of the order record keyed by the client's stable request key, with attribute_not_exists on that key. If the key already exists, the put fails, the whole transaction is cancelled, and no second decrement happens; the client reads the recorded order and returns it. Two simultaneous submissions with the same key therefore produce one order and one decrement, because one transaction commits and the other is cancelled. For a timeout around commit, the client reads the key with a consistent read. If the order exists, the earlier attempt succeeded. If not, the transaction either did not commit or can be retried safely with the same key. A ClientRequestToken can add a second guard, but it covers only a limited window, so the order key is the durable guard. A failure injected between what would have been two writes cannot leave an untracked decrement, because the writes form one unit. The update-item and transact-write-items commands below are sketches that need operator review before use; the transaction is the production path.",
+    "commands": [
+      "aws dynamodb get-item --table-name inventory --key '{\"sku\":{\"S\":\"console-2026\"}}' --consistent-read",
+      "aws dynamodb get-item --table-name orders --key '{\"order_key\":{\"S\":\"req-7f3a\"}}' --consistent-read",
+      "aws dynamodb update-item --table-name inventory --key '{\"sku\":{\"S\":\"console-2026\"}}' --update-expression 'SET stock = stock - :one' --condition-expression 'stock >= :one' --expression-attribute-values '{\":one\":{\"N\":\"1\"}}'",
+      "aws dynamodb transact-write-items --transact-items file://order-tx.json --client-request-token req-7f3a"
+    ],
+    "tags": [
+      "dynamodb",
+      "oversell",
+      "conditional-writes",
+      "idempotency",
+      "flash-sale"
+    ],
+    "sources": [
+      {
+        "title": "Working with items and attributes in DynamoDB - Amazon DynamoDB",
+        "url": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html"
+      }
+    ],
+    "flow": {
+      "title": "Read, modify, write races the sale",
+      "steps": [
+        {
+          "t": "1,900 confirmations for 500 units",
+          "d": "More orders were confirmed than units existed, and the item reads 499.",
+          "k": "check"
+        },
+        {
+          "t": "Duplicate orders from retries",
+          "d": "Timed-out clients retried without a stable key, which created extra orders.",
+          "k": "check"
+        },
+        {
+          "t": "Read 500, write 499, repeat",
+          "d": "Concurrent reads of the same value lose updates in application code.",
+          "k": "bad"
+        },
+        {
+          "t": "Strong reads of stock and orders",
+          "d": "Compare stock with confirmed orders for the same SKU and check the order key.",
+          "k": "cmd"
+        },
+        {
+          "t": "One transaction: decrement and order",
+          "d": "Decrement and order record commit together, or neither commits.",
+          "k": "ok"
+        },
+        {
+          "t": "Key on request, read back on retry",
+          "d": "A retry with the same key finds the recorded order and never decrements again.",
+          "k": "ok"
+        }
+      ]
+    }
   }
 ]);

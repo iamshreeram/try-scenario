@@ -11,7 +11,7 @@ no network call and no framework. It works opened straight from disk.
 
 Educational content, use at your own risk.
 
-Company labels (Apple-style / Yahoo-style) describe scenario style and scale, not actual interview provenance.
+Company labels (Apple-style / Yahoo-style / Walmart-style) describe scenario style and scale, not actual interview provenance.
 
 ## Run locally
 
@@ -36,24 +36,36 @@ progress for the current page session only.
 
 ## Question bank
 
-Questions live in `data/*.js`, one file per category. The bank holds 130 questions in
-seven categories:
+Questions live in `data/*.js`, one file per category. The bank holds 210 questions in
+seven categories, 30 per category:
 
 | File | Category | Questions | ID prefix |
 | --- | --- | --- | --- |
-| `data/linux.js` | Linux | 20 | `L` |
-| `data/k8s.js` | Kubernetes | 25 | `K` |
-| `data/network.js` | Network and TCP | 20 | `N` |
-| `data/sre.js` | SRE practice | 20 | `S` |
-| `data/scale.js` | Scale scenarios | 15 | `E` |
-| `data/observability.js` | Observability | 15 | `O` |
-| `data/agentic.js` | Agentic AI | 15 | `A` |
+| `data/linux.js` | Linux | 30 | `L` |
+| `data/k8s.js` | Kubernetes | 30 | `K` |
+| `data/network.js` | Network and TCP | 30 | `N` |
+| `data/sre.js` | SRE practice | 30 | `S` |
+| `data/scale.js` | Scale scenarios | 30 | `E` |
+| `data/observability.js` | Observability | 30 | `O` |
+| `data/agentic.js` | Agentic AI | 30 | `A` |
 
 Each file appends question objects to `window.SRE_Q`. The full schema (fields, answer
 index, `why` array, explanation, commands, and the flow diagram steps) is described in
 `CONTEXT.md` at the repository root (the hand-off document); follow the existing entries in each file as the pattern.
 Question IDs are a letter for the category plus two digits (`L01`, `K05`, `N13`, `S10`,
 `E03`, `O07`, `A12`).
+
+Each question may carry an optional `sources` field: a list of 1 to 3 public references
+(`{ title, url }`, https only, no duplicate urls) that inspired the scenario. Questions
+with ids added after the 130-question set (see `NEW_IDS` in `tests/acceptance.js`) must
+have sources. Legacy ids need none. The explanation panel shows them under "Inspired by
+public sources", with the note that scenarios are original and the links are public
+references, not interview questions. Only https links are rendered as anchors.
+
+Sources are checked by hand, not by the test run. `node tests/check-sources.js` requests
+each unique source url (GET, https only, up to 5 redirects, 10 s timeout, 4 at a time)
+and exits nonzero if any fails. It proves reachability only, not relevance, and needs
+network access.
 
 The page loads the data files in this order, before `assets/app.js`. If a data file is
 missing, the others still load; the site simply shows fewer questions.
@@ -75,10 +87,13 @@ no install needed for these):
 
 ```sh
 node tests/validate.js data/linux.js
-node tests/validate.js --expect 130
+node tests/validate.js --data-dir data --expect 210
 node tests/acceptance.js linux k8s network sre scale observability agentic
 node tests/balance.js linux k8s network sre scale observability agentic
 ```
+
+`--data-dir <dir>` makes the validator and acceptance gate read the bank files from another
+directory (default: `data/`). File arguments are resolved by file name inside that directory.
 
 ## Tests
 
@@ -106,5 +121,5 @@ assets/style.css  styles (CSS variables, light and dark themes)
 assets/logic.js   pure logic (filter, shuffle, grade, summarize, progress normalisation)
 assets/app.js     UI controller (renders the question card, diagram, filters, shortcuts)
 data/*.js         question banks
-tests/            logic and UI tests, data validator, acceptance and balance gates
+tests/            logic and UI tests, data validator, acceptance and balance gates, manual source checker
 ```

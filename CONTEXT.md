@@ -13,30 +13,36 @@ only what is in this repository. Read it fully before changing anything.
   and maintainers or AI agents who add or review questions.
 - **Live site (GitHub Pages target):** https://iamshreeram.github.io/try-scenario/
 - **Repository:** https://github.com/iamshreeram/try-scenario
-- **Size:** 130 questions in 7 categories.
+- **Size:** the target bank is 210 questions in 7 categories, 30 per category (rev 9).
+  Status: all 210 questions are authored and independently reviewed; the count gates
+  (validate --expect 210, acceptance) pass. Do not fake the counts.
 - **Disclaimer (shown in the footer):** "Educational content, use at your own risk."
 - **Company labels are style descriptors only.** "Apple-style" means infrastructure
   scale and reliability rigor. "Yahoo-style" means large-scale web, mail or ad-serving
-  operations. "General" means neither. The labels are NOT claims that a question was
+  operations. "Walmart-style" means large-scale retail and e-commerce operations.
+  "General" means none of these. The labels are NOT claims that a question was
   asked at any company. The footer says so too.
 
-### Categories (measured)
+### Categories (target, rev 9)
 
-Counts come from loading every data file and counting (see section 5, "Measured
-facts"). The ID prefix is the first character of the question ID.
+The ID prefix is the first character of the question ID. The "Questions" column is the
+target. Current counts come from loading every data file (see section 5). All data files
+now hold their full 30 questions.
 
-| Key | Label in UI | File | ID prefix | Questions |
-| --- | --- | --- | --- | --- |
-| linux | Linux | data/linux.js | L | 20 |
-| k8s | Kubernetes | data/k8s.js | K | 25 |
-| network | Network & TCP | data/network.js | N | 20 |
-| sre | SRE Practice | data/sre.js | S | 20 |
-| scale | Scale Scenarios | data/scale.js | E | 15 |
-| observability | Observability | data/observability.js | O | 15 |
-| agentic | Agentic AI | data/agentic.js | A | 15 |
-| | **Total** | | | **130** |
+| Key | Label in UI | File | ID prefix | Questions (target) | Current |
+| --- | --- | --- | --- | --- | --- |
+| linux | Linux | data/linux.js | L | 30 | 30 |
+| k8s | Kubernetes | data/k8s.js | K | 30 | 30 |
+| network | Network & TCP | data/network.js | N | 30 | 30 |
+| sre | SRE Practice | data/sre.js | S | 30 | 30 |
+| scale | Scale Scenarios | data/scale.js | E | 30 | 30 |
+| observability | Observability | data/observability.js | O | 30 | 30 |
+| agentic | Agentic AI | data/agentic.js | A | 30 | 30 |
+| | **Total** | | | **210** | **210** |
 
-### Difficulty and company-style distribution (measured)
+### Difficulty and company-style distribution (historical, measured at 130)
+
+Historical snapshot of the 130-question bank, kept for reference. Not current.
 
 - Difficulty: `hard` 104, `expert` 26.
 - Company style overall: Apple-style 45, Yahoo-style 39, General 46.
@@ -83,18 +89,21 @@ package-lock.json   Ignored by git. Do not commit.
 .nojekyll           Empty file. Tells GitHub Pages to skip Jekyll processing.
 assets/style.css    All styles. CSS variables; light theme via [data-theme="light"]; dark is default.
 assets/logic.js     Pure logic. No DOM. Node: module.exports. Browser: window.SreLogic.
-assets/app.js       UI controller. Renders the card, diagram, filters, dots, results, shortcuts.
-data/linux.js       20 questions, IDs L01..L20.
-data/k8s.js         25 questions, IDs K01..K25.
-data/network.js     20 questions, IDs N01..N20.
-data/sre.js         20 questions, IDs S01..S20.
-data/scale.js       15 questions, IDs E01..E15.
-data/observability.js 15 questions, IDs O01..O15.
-data/agentic.js     15 questions, IDs A01..A15.
+assets/app.js       UI controller. Renders the card, diagram, filters, dots, results, shortcuts, sources.
+data/linux.js       Target 30 questions, IDs L01..L30 (complete).
+data/k8s.js         Target 30 questions, IDs K01..K30 (complete).
+data/network.js     Target 30 questions, IDs N01..N30 (complete).
+data/sre.js         Target 30 questions, IDs S01..S30 (complete).
+data/scale.js       Target 30 questions, IDs E01..E30 (complete).
+data/observability.js Target 30 questions, IDs O01..O30 (complete).
+data/agentic.js     Target 30 questions, IDs A01..A30 (complete).
 tests/logic.test.js Unit tests for assets/logic.js (node --test).
 tests/ui.test.js    DOM tests for index.html + app.js using jsdom (node --test).
-tests/validate.js   Structural validator for question data, plus --expect distribution checks.
-tests/acceptance.js Exact ID sets, category check, and the answer-position formula.
+tests/sources.test.js  Offline tests for the sources field (validate, acceptance, UI). node --test.
+tests/check-sources.test.js  Offline tests for the link checker with a fake fetch. node --test.
+tests/validate.js   Structural validator for question data, --expect distribution checks, --data-dir.
+tests/acceptance.js Exact ID sets, category check, answer-position formula, NEW_IDS sources rule, --data-dir.
+tests/check-sources.js  Manual network checker for source urls (reachability only). Not run by node --test.
 tests/balance.js    Anti-bias gate: correct-option length rank and longest cap; why[] sanity.
 tests/rank-targets.js  Authoring helper: prints the target vs current length rank per question.
 ```
@@ -129,15 +138,15 @@ question objects:
 
 Keys are double-quoted JSON strings. Trailing commas are not allowed.
 
-Every question has exactly these 14 fields (measured: the union of keys across all
-130 questions is exactly this set):
+Every question has these 14 required fields (the union of keys across the current data
+files is this set, plus the optional `sources` field described below):
 
 | Field | Type | Rule (from tests/validate.js and tests/acceptance.js) | Example |
 | --- | --- | --- | --- |
 | id | string | Matches `^[A-Z]\d{2}$`. Letter must be the file's prefix (L, K, N, S, E, O, A). Unique across all files. Acceptance requires the exact sequence 01..NN with no gaps. | `"L01"` |
 | cat | string | Must equal the file's category key (`linux`, `k8s`, `network`, `sre`, `scale`, `observability`, `agentic`). | `"linux"` |
 | difficulty | string | One of `hard`, `expert`. | `"hard"` |
-| company | string | One of `Apple-style`, `Yahoo-style`, `General`. Style label only. | `"Apple-style"` |
+| company | string | One of `Apple-style`, `Yahoo-style`, `Walmart-style`, `General`. Style label only. | `"Apple-style"` |
 | title | string | Trimmed length at least 8. Short noun phrase. | `"Disk full but du cannot find the space"` |
 | scenario | string | Trimmed length at least 80. Realistic incident story with concrete numbers or command output. Style guide: 3 to 6 sentences. | `"Your payments-api host pages at 02:10 with a disk-full alert. df -h / reports Size 50G, Used 50G, Avail 0, Use% 100%. ..."` |
 | question | string | Trimmed length at least 15 and must end with `?` (trailing whitespace allowed). | `"Which explanation best accounts for the 38G that df reports as used but du cannot see?"` |
@@ -148,6 +157,7 @@ Every question has exactly these 14 fields (measured: the union of keys across a
 | commands | array of strings | At least 2 entries, each at least 2 chars. Real commands only. Measured range: 2 to 12. | `["df -h /", "du -xsh /var/log /var/lib/app", "sudo lsof +L1 \| grep -i deleted"]` |
 | tags | array of strings | At least 2. Lowercase keywords, hyphenated if multi-word. Used by search. Measured: 420 distinct tags. | `["linux", "disk", "lsof", "deleted-file", "storage"]` |
 | flow | object | See flow rules below. | see below |
+| sources | array of 1..3 objects (optional) | See the sources rules below. Required for ids in `NEW_IDS` (tests/acceptance.js). Legacy ids may omit it. | see below |
 
 ### The flow object
 
@@ -171,9 +181,9 @@ Every question has exactly these 14 fields (measured: the union of keys across a
 | each step `d` at least 10 chars (one sentence) | yes |
 | each step `k` is one of `ok`, `bad`, `check`, `cmd` | yes |
 
-Step kinds (how the UI labels them):
+Step kinds (how the UI labels them; counts are from the 130-question snapshot):
 
-| k | UI label | Meaning | Measured count in bank |
+| k | UI label | Meaning | Count in 130-question snapshot |
 | --- | --- | --- | --- |
 | check | CHECK | Observe or verify a symptom. | 182 |
 | cmd | CMD | A command or action taken. | 289 |
@@ -182,6 +192,38 @@ Step kinds (how the UI labels them):
 
 Convention (not enforced): the flow runs in debugging order and ends with the fix or
 outcome.
+
+### The sources field (optional)
+
+A question may list the public references that inspired its scenario. It is optional,
+and the UI shows it only after the question is answered.
+
+```json
+"sources": [
+  { "title": "Short human-readable reference name", "url": "https://example.com/reference" }
+]
+```
+
+| Sources rule | Enforced by |
+| --- | --- |
+| Absent, or an array of 1 to 3 entries. An empty array is rejected. | validate.js; acceptance.js for NEW_IDS |
+| Each entry is an object (not a string, not null, not an array). | validate.js |
+| `title` is a non-blank string. | validate.js; acceptance.js |
+| `url` is a string that parses with `new URL()` and uses the `https:` protocol only. | validate.js; acceptance.js; app.js drops anything else |
+| No duplicate urls within one question. | validate.js |
+| Every id in `NEW_IDS` (tests/acceptance.js) must have valid sources. Legacy ids need none. | acceptance.js (message contains "missing sources") |
+
+What the UI does: the block sits inside the explanation panel under the heading "Inspired
+by public sources", with the note "Scenarios are original; links are public references, not
+interview questions." Only https urls become anchors (target _blank, rel noopener
+noreferrer). Titles are written as text only. Invalid entries are dropped silently; if none
+remain, no block is rendered. A sources block is never left over when navigating to
+another question.
+
+What the sources prove: `node tests/check-sources.js` checks that each unique url is
+reachable over https (see section 5, gate 7). It proves REACHABILITY only, not RELEVANCE.
+A soft-404 or an unrelated page that returns 200 passes. Relevance is a research-step
+judgement made by the author and the reviewer.
 
 ### Example of a full why[] array (L01, abridged)
 
@@ -205,21 +247,26 @@ Only the first run needs `npm install` (installs jsdom).
 
 | # | Command | What it enforces | Expected result |
 | --- | --- | --- | --- |
-| 1 | `node --test tests/*.test.js` | Logic unit tests and jsdom UI tests (36 tests). Needs `npm install` once. | `# pass 36`, `# fail 0` |
-| 2 | `node tests/validate.js --expect 130` | Every schema rule in section 4, duplicate IDs, exact per-file counts, answer-position distribution, longest cap. | `OK: 130 questions validated across 7 file(s)` |
-| 3 | `node tests/acceptance.js linux k8s network sre scale observability agentic` | Exact ID sequence per file (01..NN, no gaps), category key matches file, answer equals the formula in section 4. | `OK acceptance: linux, k8s, ...` |
+| 1 | `node --test tests/*.test.js` | Logic unit tests, jsdom UI tests, offline sources tests and fake-fetch checker tests (101 tests at rev 9, step 40b). Needs `npm install` once. | `# pass 101`, `# fail 0` |
+| 2 | `node tests/validate.js --expect 210` | Every schema rule in section 4 (including optional sources), duplicate IDs, exact per-file counts (30 each), answer-position distribution, longest cap. Passes with the 210 questions in place. | `OK: 210 questions validated across 7 file(s)` (target) |
+| 3 | `node tests/acceptance.js linux k8s network sre scale observability agentic` | Exact ID sequence per file (01..30, no gaps), category key matches file, answer equals the formula in section 4, and every id in `NEW_IDS` has 1 to 3 valid https sources. Fails on counts until authored. | `OK acceptance: linux, k8s, ...` (target) |
 | 4 | `node tests/balance.js linux k8s network sre scale observability agentic` | Per file: correct option (tied-)longest at most floor(35%); each correct-option length rank (0..3) count between floor(15%) and ceil(40%) of the file; no boilerplate in why[answer]; wrong-option why must not start with "Right"; why[answer] must not start with "Wrong" or "Incorrect". | `OK balance` |
 | 5 | `for f in linux k8s network sre scale observability agentic; do node tests/rank-targets.js $f check \|\| break; done` | Each question's correct-option length rank equals its target and no other option has the same length as the correct option (no ties). | `OK all on target` per file |
 | 6 | `LC_ALL=C grep -n '[^ -~]' data/*.js assets/*.js index.html README.md` | No non-ASCII characters in the shipped text. | No output |
+| 7 | `node tests/check-sources.js` | Manual, needs network. Requests every unique `sources` url (GET, https only, up to 5 redirects, 10 s timeout, 4 in flight). Prints one line per url and a summary. Reachability only. Not part of `node --test`. | `checked N url(s): N ok, 0 failed`, exit 0 |
 
 `npm test` runs gate 1 then the validator without --expect. `npm run test:final`
-runs gate 1, `validate --expect 130`, and `acceptance` with no arguments.
+runs gate 1, `validate --expect 210`, and `acceptance` with no arguments.
+
+The validator and acceptance gate accept `--data-dir <dir>` to read another directory of
+bank files (default `data/`). File arguments are resolved by file name inside that
+directory. Tests use this with temporary fixture directories, never with `data/`.
 
 ### What each gate enforces, in more detail
 
-**Answer-position distribution (validate --expect 130).** For 130 questions,
-each of positions A, B, C, D must be used between floor(0.18 * 130) = 23 and
-ceil(0.32 * 130) = 42 times. The per-ID formula in acceptance fixes the exact
+**Answer-position distribution (validate --expect 210).** For 210 questions,
+each of positions A, B, C, D must be used between floor(0.18 * 210) = 37 and
+ceil(0.32 * 210) = 68 times. The per-ID formula in acceptance fixes the exact
 position anyway, so this is a second safety net.
 
 **Correct-option longest cap.** Global: the correct option may be the longest (or
@@ -228,8 +275,8 @@ balance gate allows at most floor(35%) of a file's questions.
 
 **Length-rank spread (balance.js).** Length rank of the correct option = number of
 options strictly shorter than it (0 = shortest, 3 = longest). Across a file, each rank
-must appear in between floor(15%) and ceil(40%) of its questions. Example for linux
-(20 questions): each rank must appear 3 to 8 times.
+must appear in between floor(15%) and ceil(40%) of its questions. Historical example
+(linux at 20 questions, before the sources step): each rank must appear 3 to 8 times.
 
 **why[answer] is not boilerplate.** balance.js rejects why[answer] containing the
 phrase "this option is the correct one". It rejects why[answer] that starts with "Wrong" or "Incorrect", and rejects a
@@ -237,11 +284,18 @@ wrong option's why that starts with "Right". No gate checks for a "Correct:" or 
 prefix. validate.js only checks that each why entry has at least 20 characters. The
 Correct:/Wrong: prefix in section 4 is an authoring rule, enforced by review.
 
-### Measured facts (output of the verification script that was run for this file)
+**Sources gate (acceptance.js).** Every id in `NEW_IDS` must carry 1 to 3 valid https
+sources. `NEW_IDS` is declared in tests/acceptance.js: L21-L30, K26-K30, N21-N30, S21-S30,
+E16-E30, O16-O30, A16-A30 (80 ids). Legacy ids (the first 130 questions) need no sources.
 
-Output of a throwaway node script that loads each data file with vm and counts
-per category, difficulty, company, answer position and length rank. The script is
-not part of the repository. Re-run an equivalent count if you change the bank.
+**Link reachability (check-sources.js, manual).** Not a test. It needs network access and
+proves reachability only. It follows redirects by hand, refuses any non-https hop, counts
+only 2xx as ok, and times out each request after 10 s. At most 4 requests run at once.
+
+### Measured facts (historical: the 130-question bank, before the sources step)
+
+The block below is a historical snapshot. It describes the 130-question bank that the
+current files still hold. It is not the target. Re-measure after authoring.
 
 ```
 TOTAL 130
@@ -275,7 +329,7 @@ FIELDS ["answer","cat","commands","company","difficulty","explanation","flow","i
 UNIQUE_IDS 130
 ```
 
-Gate outputs observed on the same tree:
+Gate outputs observed on the same tree (historical, 130-question bank):
 
 ```
 node tests/validate.js --expect 130
@@ -299,7 +353,10 @@ node --test tests/*.test.js   ->  # pass 36  # fail 0
 
 ### 6a. Add or edit a question in an existing category
 
-1. Pick the next free ID in the file (for example K26 after K25). Do not renumber.
+1. Pick the next free ID in the file (for example K26 after K25 in the 130-question
+   set). Do not renumber. Ids in `NEW_IDS` (tests/acceptance.js) must also carry 1 to 3
+   `sources` entries, one per public reference that inspired the scenario. Pick references
+   you have read, and check that each url resolves with `node tests/check-sources.js`.
 2. Write the question object following section 4. Set `answer` to the formula value
    for that ID, not to whatever position you like. Put the correct text in that slot.
 3. Set the length of the four options to the target rank for that ID (see 6c).
@@ -314,21 +371,22 @@ Checklist of every file to touch:
 
 | # | File | Change |
 | --- | --- | --- |
-| 1 | `data/newcat.js` | New file with the `(window.SRE_Q = ...).push(...[ ... ]);` form, IDs X01..X15 (or the count you chose). Each question has `"cat": "newcat"`. |
+| 1 | `data/newcat.js` | New file with the `(window.SRE_Q = ...).push(...[ ... ]);` form, IDs X01..X30 (or the count you chose). Each question has `"cat": "newcat"`. |
 | 2 | `index.html` | (a) Add a tab button in the `.tabs` group: `<button type="button" class="tab" data-testid="cat-newcat" aria-pressed="false">Label <span class="count" data-count="newcat"></span></button>`. (b) Add `<script src="data/newcat.js"></script>` after the last data script and before `assets/app.js`. |
 | 3 | `assets/app.js` | (a) Add `newcat: 'Label'` to the `CAT_LABELS` map. (b) Add `'newcat'` to the `tabs` array inside `renderFilterState`. |
 | 4 | `tests/validate.js` | Add to `ALL`, `CATS` (prefix letter), `FILE_CAT`, and `EXPECT_PER_FILE`. Update the global `--expect` number used by the gate command. |
-| 5 | `tests/acceptance.js` | Add `newcat: ['X', 15]` to `SPEC`. |
+| 5 | `tests/acceptance.js` | Add `newcat: ['X', 30]` to `SPEC`. Add the new ids to `NEW_RANGES` if they should require sources. |
 | 6 | `tests/ui.test.js` | Add the key to the hard-coded tab list used by the "all seven category tabs" test and to the expected script order list in the "data scripts load in order" test. Add a tab-filter test for the new category, following the observability/agentic test. |
 | 7 | `tests/balance.js` | No code change. Pass the new file name on the command line. |
 | 8 | `tests/rank-targets.js` | No code change. Pass the new file name on the command line. |
+| 8a | `tests/check-sources.js` | No code change. It loads every `data/*.js` file, so new sources are picked up automatically. |
 | 9 | `package.json` | Update the `test:final` script's `--expect` number to the new total. |
-| 10 | `index.html` meta description | Update the question count text ("130 questions") and the category list. |
+| 10 | `index.html` meta description | Update the question count text ("210 questions") and the category list. |
 | 11 | `README.md` | Update the category table, the question total, the layout list, the script-order block, and the validator commands. |
 | 12 | `CONTEXT.md` (this file) | Update the category table, counts, script order, gate commands, and the measured block (re-run the verification). |
 
 Then run gates 1 to 6 from section 5 with the new file name added to the lists.
-Confirm that `grep -n "130"` shows no stale totals.
+Confirm that the only remaining "130" mentions are labelled historical snapshots.
 
 ### 6c. Rebalancing with rank-targets
 
@@ -413,7 +471,7 @@ content as study material and verify commands against your own environment.
 ### Filters (all combine with AND)
 - Category tabs: All plus the 7 categories, each with a count in brackets.
 - Difficulty select: Any, Hard, Expert.
-- Company style select: Any, Apple-style, Yahoo-style, General.
+- Company style select: Any, Apple-style, Yahoo-style, Walmart-style, General.
 - Search box: case-insensitive match over ID, title, question text and tags.
 - Toggles: "Unanswered only", "Review missed (N)", "Shuffle order".
 - Empty state: "No questions match these filters." with a Clear filters button.
@@ -436,6 +494,9 @@ content as study material and verify commands against your own environment.
   "Not quite - correct answer is C."
 - Per-option why text appears under each option.
 - "How it works" explanation: the explanation split into paragraphs.
+- "Inspired by public sources" block (only when the question has valid https sources):
+  a note that scenarios are original and links are public references, then one link per
+  source, opening in a new tab. Titles are text only.
 - "Commands to run": each command in monospace with a Copy button (uses the
   Clipboard API; the button reads "Copied" briefly). If the Clipboard API is unavailable,
   the button does nothing.
@@ -530,28 +591,42 @@ Meta or Alt is held.
   MCP) because they are common interview areas for SRE roles.
 - **Observability and agentic AI added after the initial 100.** The extension was a scope
   change requested after the first 100 questions were built and reviewed. The same schema,
-  gates and review workflow were applied. The total is now 130.
+  gates and review workflow were applied. The total was 130 at that point; it is now
+  targeted at 210 (see the sources and count-target entries below).
 - **Progress normalised on every load.** Storing only choices and recomputing correctness
   against the current bank means content fixes never leave stale right/wrong flags.
 - **Diagram as HTML list, not SVG.** It stays accessible, selectable and styled by the same
   CSS variables. The only SVG in the page is the theme icon.
 - **Company labels as style only.** Avoids implying real interview provenance.
+- **Optional sources, rev 9 (step 40b).** Questions may list 1 to 3 public references. They
+  are shown after answering, under a note that the scenario is original. Ids added after
+  the 130-question set must have sources (`NEW_IDS`). Reachability is checked by a manual
+  script, not by the offline test run, so the test suite never depends on the network.
+- **Count target 210 (30 per category).** The target is set in the gates and the bank is complete (30 per category).
 
 ## 11. Known limitations and ideas for next steps
 
 ### Limitations
-- The bank is 130 questions across 7 categories. Some categories are narrow, and no
-  category covers every topic in SRE.
+- The target bank is 210 questions across 7 categories (30 each). Some categories are narrow, and no category covers every topic in SRE.
 - Progress is per browser (localStorage). There is no account, sync or export.
 - UI tests run in jsdom, not in a real browser. Layout, sticky-panel and animation
   behaviour are checked by hand. The repository contains no automated browser test.
 - Content was produced with AI-assisted authoring and an automated technical critic.
   No human SRE sign-off is recorded. Verify commands before relying on them.
-- Company labels describe style only. Some categories are unbalanced by company (for
-  example agentic AI has 9 General questions and 3 each for the other two labels).
+- Company labels describe style only. Some categories were unbalanced by company in the
+  130-question snapshot (for example agentic AI had 9 General questions and 3 each for the
+  other two labels). Re-measure after authoring.
 - Answer positions follow a fixed pattern per question ID within each bank, and the
   options are not shuffled at display time. An idea for next steps is a seeded per-question
   option shuffle that maps the chosen option back to the stored index.
+- The correct option's length rank also follows a fixed pattern per question ID. Both
+  deterministic patterns (answer position by id, correct-option length rank by id) remain
+  after the sources change. The distribution gates keep the spread even, but they do not
+  make answers unpredictable: someone working through a bank in order can still learn the
+  pattern.
+- This change does not shuffle options. Seeded option shuffling is the natural next step.
+- Sources prove reachability only. A reachable page can still be irrelevant, and the
+  checker needs network access, so it is run by hand, not in the offline gates.
 
 ### Ideas for next steps
 - More banks (for example databases, incident management, capacity planning, CI/CD and
@@ -569,8 +644,8 @@ Meta or Alt is held.
 BEFORE ANY CHANGE, run these from the repository root and confirm they pass:
 
   1. node --test tests/*.test.js
-  2. node tests/validate.js --expect 130
-  3. node tests/acceptance.js linux k8s network sre scale observability agentic
+  2. node tests/validate.js --expect 210   
+  3. node tests/acceptance.js linux k8s network sre scale observability agentic   
   4. node tests/balance.js linux k8s network sre scale observability agentic
   5. for f in linux k8s network sre scale observability agentic; do node tests/rank-targets.js $f check || break; done
   6. LC_ALL=C grep -n '[^ -~]' data/*.js assets/*.js index.html README.md   (expect no output)

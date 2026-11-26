@@ -970,5 +970,1089 @@
         }
       ]
     }
+  },
+  {
+    "id": "O16",
+    "cat": "observability",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "Latency up while service RED looks flat: find the saturated resource",
+    "scenario": "A catalog search tier runs on 12 nodes behind a load balancer. The RED dashboard shows request rate flat at about 3,100 requests per second, an error ratio of 0.1 percent, and p95 duration climbing from 180 ms to 640 ms over 40 minutes. Average node CPU is 55 percent. On two nodes the data volumes show a growing queue and device busy time near 100 percent, while the other ten nodes look normal.",
+    "question": "Which approach best finds the bottleneck and fits the evidence?",
+    "options": [
+      "Keep RED as the main view and add a p95 alert, since request duration already captures every bottleneck, so the per-node disk metrics can wait until the incident review.",
+      "Replace RED with USE for the whole tier, dropping request rate and duration, and infer user latency from resource utilization across every node, since a service is only the sum of its resources and its devices.",
+      "Keep RED to confirm the user symptom, then apply USE to each resource on the request path: utilization, saturation (queue depth or wait) and errors per device, starting with the two nodes whose volumes queue.",
+      "Compare RED latency with the 55 percent average CPU across all twelve nodes, which rules out saturation on the nodes, so the delay must come from an upstream dependency that is not yet instrumented in the tier."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: RED shows the symptom at service level but cannot say which resource is saturated; duration alone hides the device queue that causes it.",
+      "Wrong: USE is a resource method and does not replace service views; dropping request rate and duration removes the user-facing signal.",
+      "Correct: RED confirms the user-visible symptom, and USE checks each resource for utilization, saturation and errors, which points at the two nodes where the device queue builds.",
+      "Wrong: a tier-wide CPU average cannot rule out saturation on one node or device; averaged evidence does not exclude the bottleneck."
+    ],
+    "explanation": "RED and USE answer different questions. RED (rate, errors, duration) is a request-centric model for a service: it tells you whether users are seeing a problem. USE (utilization, saturation, errors) is a resource-centric model: for each CPU, memory, disk and network device it asks how busy the device is, how much work is queued or waiting, and whether it reports errors. The two are complementary. In this incident RED has done its job. Latency rose while the request rate and error ratio stayed steady, so the symptom is real and not a traffic spike. The tier-wide CPU average of 55 percent is an average over twelve nodes and cannot show that one device is saturated, so it is not evidence against a bottleneck. USE starts with the two nodes where the data volumes queue. Device busy time near 100 percent is utilization. A queue that keeps growing is saturation. Errors on the same device complete the check. Assumption: iostat comes from sysstat, where the extended output includes utilization and queue columns. Once the bottleneck is named, the fix is at the device or at the workload that drives it, and RED is used again to confirm that p95 returns to its baseline.",
+    "commands": [
+      "iostat -x 1 3",
+      "vmstat 1 5",
+      "dmesg | grep -i 'i/o error' | tail -20"
+    ],
+    "tags": [
+      "use-method",
+      "red-method",
+      "saturation",
+      "methodology"
+    ],
+    "sources": [
+      {
+        "title": "The USE Method",
+        "url": "https://www.brendangregg.com/usemethod.html"
+      },
+      {
+        "title": "The RED Method: How to Instrument Your Services | Grafana Labs",
+        "url": "https://grafana.com/blog/the-red-method-how-to-instrument-your-services/"
+      }
+    ],
+    "flow": {
+      "title": "Latency up, RED flat: walk the USE checks",
+      "steps": [
+        {
+          "t": "RED shows latency, not cause",
+          "d": "p95 rose from 180 ms to 640 ms while rate and error ratio stayed flat.",
+          "k": "check"
+        },
+        {
+          "t": "Average CPU hides the device",
+          "d": "A tier-wide CPU average of 55 percent cannot show one saturated disk.",
+          "k": "bad"
+        },
+        {
+          "t": "iostat -x on the two nodes",
+          "d": "Read utilization and queue per device, not averages across the tier.",
+          "k": "cmd"
+        },
+        {
+          "t": "Queue builds on data volumes",
+          "d": "Sustained queue growth with device busy near 100 percent is saturation.",
+          "k": "check"
+        },
+        {
+          "t": "Bottleneck named, RED re-checked",
+          "d": "Fix the device or workload, then confirm p95 returns to baseline.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O17",
+    "cat": "observability",
+    "difficulty": "hard",
+    "company": "Yahoo-style",
+    "title": "Exemplars: connect a slow histogram bucket to one trace",
+    "scenario": "A mail delivery API exports a request duration histogram. During a Monday peak the p99 panel shows a spike, and the on-call engineer wants one concrete slow request to inspect in the tracing backend. Current scrapes contain only bucket, sum and count samples with no trace references. The team runs Prometheus 2.x with default settings, and the services are instrumented with an OpenTelemetry SDK that holds the active trace IDs.",
+    "question": "What is the most appropriate change so the team can jump from the spike to a trace?",
+    "options": [
+      "Add a trace_id label to every histogram bucket series so the dashboard can filter buckets by trace, which gives a per-request link without exemplar support, at the cost of one series per trace.",
+      "Convert the histogram to a summary, since summaries carry a trace ID for each quantile by default, so the p99 panel can read the trace ID directly from the quantile series.",
+      "Enable exemplar storage behind its feature flag and have the services attach trace IDs as exemplars on histogram samples, so a point in the spike opens its trace; keep each exemplar label set within the size limit.",
+      "Scrape the histogram every second, since exemplars are created by the scrape loop from the most recent request timestamp, so a faster scrape pairs each bucket with the trace of the slowest request."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: a trace ID label gives each trace its own series, which is unbounded cardinality, and it skips the exemplar mechanism designed for trace references.",
+      "Wrong: summaries do not carry a trace ID per quantile by default, and changing the metric type breaks the bucket-based histogram_quantile view.",
+      "Correct: exemplars are references to data outside the metric set, usually trace IDs, attached to samples; with exemplar storage enabled, a point in the spike can link to a trace within the label size limit.",
+      "Wrong: exemplars are supplied by the instrumented application, not created by the scrape loop; a faster scrape only adds samples and adds no trace references."
+    ],
+    "explanation": "A histogram answers how many requests were slow, and a trace answers why one request was slow. Exemplars are the bridge between them. An exemplar is a small label set and value, usually carrying a trace ID, attached to a sample so that a dashboard point can link to a concrete request. The label set has a size limit of 128 UTF-8 code points for names plus values, which keeps exemplars small. In Prometheus, exemplar storage is behind a feature flag (assumption: Prometheus 2.x, enabled with the exemplar-storage entry in --enable-feature). Stored exemplars live in a fixed-size in-memory circular buffer, roughly 100 bytes each when they carry only a trace ID, and they are appended to the write-ahead log for the retention period. Adding a trace ID as a regular label is a different design: each trace would create a new series, which is the cardinality explosion exemplars avoid. Before relying on the link, verify three things: the SDK or exporter emits standards-compliant histogram exemplars, the scrape negotiates a format that carries exemplars (OpenMetrics), and the dashboard maps exemplar trace IDs to the tracing backend. Then confirm with one known slow request that the spike point opens the expected trace.",
+    "commands": [
+      "curl -s -G localhost:9090/api/v1/query_exemplars --data-urlencode 'query=http_request_duration_seconds_bucket'",
+      "curl -s localhost:9090/api/v1/status/flags | grep -i exemplar",
+      "grep -n 'enable-feature' /etc/systemd/system/prometheus.service"
+    ],
+    "tags": [
+      "exemplars",
+      "histograms",
+      "tracing",
+      "prometheus"
+    ],
+    "sources": [
+      {
+        "title": "Feature flags | Prometheus",
+        "url": "https://prometheus.io/docs/prometheus/latest/feature_flags/"
+      },
+      {
+        "title": "OpenMetrics 1.0 | Prometheus",
+        "url": "https://prometheus.io/docs/specs/om/open_metrics_spec/"
+      }
+    ],
+    "flow": {
+      "title": "Spike to trace via exemplars",
+      "steps": [
+        {
+          "t": "p99 spike, no trace reference",
+          "d": "Bucket, sum and count samples show slowness but never name a request.",
+          "k": "check"
+        },
+        {
+          "t": "Trace ID as a label",
+          "d": "One series per trace is unbounded cardinality and the wrong tool.",
+          "k": "bad"
+        },
+        {
+          "t": "Check exemplar storage flag",
+          "d": "Confirm the feature flag is on in the running server.",
+          "k": "cmd"
+        },
+        {
+          "t": "Services attach trace IDs",
+          "d": "Instrumented histogram samples carry exemplars with trace references.",
+          "k": "check"
+        },
+        {
+          "t": "Open the trace from the spike",
+          "d": "query_exemplars returns a trace ID that opens the slow request.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O18",
+    "cat": "observability",
+    "difficulty": "hard",
+    "company": "Walmart-style",
+    "title": "Dashboard takes 40 seconds: precompute with a recording rule",
+    "scenario": "A platform team overview dashboard has 24 panels. Each panel shows a 30 day range of p99 request latency, computed as histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket[5m]))) across 900 instances. Every refresh re-runs that expression at the panel step, and the page takes about 40 seconds to load. The same expression appears in six dashboards, and on-call engineers say the page is unusable during incidents. The Prometheus server has spare CPU outside peak hours.",
+    "question": "What is the most appropriate fix that keeps the dashboards accurate?",
+    "options": [
+      "Add a recording rule that stores that exact 5m p99 expression, named with a level:metric:operations style such as job:http_request_duration_seconds:p99_5m; validate it with promtool check rules, load it through rule_files, reload Prometheus, backfill the history it needs, and switch the panels only after they agree.",
+      "Raise the dashboard refresh interval to one hour and let each browser cache the panel results, since the query cost is paid by the browser and the cache removes repeated work for every viewer on every shift during the incident response window, and for every on-call rotation that opens the page, including weekend and holiday rotations.",
+      "Move the panels to raw queries against each exporter, since every exporter can answer quantile questions locally, so no server-side aggregation across 900 instances is needed, and the dashboard can show each instance separately without any extra rule files or reload steps, and no backfill or agreement check is needed before the switch.",
+      "Store the quantile as a label on the histogram series so panels read it directly without histogram_quantile, which removes the need for rules and keeps all six dashboards identical."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: a recording rule computes the 5m p99 on a schedule and stores the result as a new series, so refreshes read a cheap stored value; because a new rule starts with no history, the backfill and an agreement check come before the switch.",
+      "Wrong: the query runs on the Prometheus server, not in the browser, so caching in the browser does not change server cost and the panel still waits on the query.",
+      "Wrong: exporters expose per-instance samples and do not compute cluster-wide quantiles, so the aggregation still has to happen in Prometheus.",
+      "Wrong: a quantile label on bucket series is not how histograms work; it adds series and cardinality and does not remove the need for histogram_quantile."
+    ],
+    "explanation": "Dashboards are slow here for a structural reason: every refresh re-runs an expensive expression over 900 instances at the panel step. A recording rule moves that work to the server on a fixed interval. The rule stores the 5 minute p99 as a new series, which the panels read instead: histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket[5m]))). The 30 day span is the display range of the panels, not a calculation window inside the rule; the rule evaluates the 5m rate at each evaluation step and stores the result. A new rule only writes from the moment it is loaded, so it has no history for the past 30 days. Backfill it with promtool tsdb create-blocks-from rules over a fixed historical interval, writing to a separate output directory, and check that the new blocks do not overlap blocks already in the data directory. Move them in only as the backfill procedure for that Prometheus version describes. Keep the historical raw-query panels until the replacement covers the whole 30 day interval. Then compare the two at fixed timestamps. The stored series should agree with the raw expression within about one evaluation step, and that is the tolerance to accept. Use the level:metric:operations name so readers can tell what the aggregation means. Assumption: Prometheus 2.x with promtool from the same release, and rule reload by SIGHUP or by the reload endpoint if lifecycle support is enabled. Switch the six dashboards one at a time.",
+    "commands": [
+      "promtool check rules /etc/prometheus/rules/overview.yml",
+      "promtool tsdb create-blocks-from rules --start 2026-10-27T00:00:00Z --end 2026-11-26T00:00:00Z --url http://localhost:9090 --output-dir /tmp/backfill /etc/prometheus/rules/overview.yml",
+      "curl -s localhost:9090/api/v1/rules | head -c 400",
+      "kill -HUP $(pgrep -x prometheus)"
+    ],
+    "tags": [
+      "recording-rules",
+      "grafana",
+      "promql",
+      "performance"
+    ],
+    "sources": [
+      {
+        "title": "Defining recording rules | Prometheus",
+        "url": "https://prometheus.io/docs/prometheus/latest/configuration/recording_rules/"
+      },
+      {
+        "title": "Recording rules | Prometheus",
+        "url": "https://prometheus.io/docs/practices/rules/"
+      }
+    ],
+    "flow": {
+      "title": "Slow dashboard: precompute, backfill, then switch",
+      "steps": [
+        {
+          "t": "Page takes 40 seconds",
+          "d": "Each refresh re-runs the 5m p99 over 900 instances at the panel step.",
+          "k": "check"
+        },
+        {
+          "t": "Longer refresh, browser cache",
+          "d": "The cost is paid on the Prometheus server, so this does not fix it.",
+          "k": "bad"
+        },
+        {
+          "t": "promtool check rules",
+          "d": "Syntax-check the 5m p99 rule before anything loads it.",
+          "k": "cmd"
+        },
+        {
+          "t": "Backfill history, then compare",
+          "d": "Create non-overlapping blocks for 30 days, then compare at fixed timestamps.",
+          "k": "cmd"
+        },
+        {
+          "t": "Panels switch after agreement",
+          "d": "Panels read the stored series once it agrees within one evaluation step.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O19",
+    "cat": "observability",
+    "difficulty": "expert",
+    "company": "General",
+    "title": "Remote write endpoint down for 75 minutes: protect the WAL backlog",
+    "scenario": "A Prometheus server ships samples to a long-term storage endpoint with remote_write. The endpoint was unreachable for 75 minutes during a storage migration and has just come back. prometheus_remote_storage_samples_pending shows about 4.1 million samples buffered in the shard queues, the local TSDB is healthy, and the shard count has stayed at 8. Memory on the host is at 78 percent of its limit. Assumption: Prometheus 2.51, where the per-destination timestamp metrics used below are exposed; verify the names on your version output before relying on them.",
+    "question": "What is the best next step?",
+    "options": [
+      "Delete the wal directory on the Prometheus host so the queue starts empty, since the pending samples already exist in the long-term store and resending them only duplicates data.",
+      "Raise the maximum shard count to 200 right away so the backlog drains within minutes, since shard count is the only limit on throughput and it does not change memory use at all.",
+      "Disable remote_write and rely on local storage for the next two weeks, since the local TSDB is the only copy that matters and the queue can be replayed later from the local blocks.",
+      "Verify per-destination timestamp lag shrinks and the outage interval is in the store; keep memory headroom and do not delete the WAL or raise shards blindly."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: the WAL is the only local copy of samples not yet sent; deleting it destroys data the endpoint never received, and local history goes with it.",
+      "Wrong: shard memory scales with shard count times per-shard capacity and batch size, so 200 shards could exceed memory headroom and add load to the endpoint.",
+      "Wrong: the endpoint is healthy again, and dropping remote write leaves the long-term store with a gap; local retention is not a replacement for the long-term copy.",
+      "Correct: the lag between the highest appended and highest sent timestamps shows how far the queue trails; recovery is declared only after sustained catch-up, shrinking lag and backend coverage over the outage interval, inside the roughly two hour loss risk window."
+    ],
+    "explanation": "Each remote_write destination has its own queue. Samples are read from the WAL, buffered in per-shard in-memory queues, and sent to the endpoint. The pending gauge prometheus_remote_storage_samples_pending counts samples sitting in those shard queues, not the whole unread WAL, so it is a queue-pressure signal rather than the size of the backlog. When one shard queue fills, Prometheus stops reading the WAL for all shards, so a slow endpoint produces backpressure rather than immediate drops. Failed sends are retried while the endpoint stays unavailable. The source material puts the retry window at about two hours: if the endpoint stays down longer, the WAL can be compacted and unsent data is lost. Treat roughly two hours as a loss risk, not a guarantee. Data can also age out while the receiver is recovering, or if catch-up throughput is too low to clear the backlog in time. For progress, compare, per destination, the highest timestamp appended to the WAL (prometheus_remote_storage_highest_timestamp_in_seconds) with the highest timestamp successfully sent (prometheus_remote_storage_queue_highest_sent_timestamp_seconds). The difference is the timestamp lag, which should shrink under sustained throughput. Recovery is declared only after the lag is shrinking and the long-term store is verified to hold the outage interval, for example by querying that interval there and comparing its sample coverage with a healthy period. Shards cost memory, so raising them is a trade-off on a host at 78 percent of its limit. Deleting the WAL would destroy the only local copy of unsent samples.",
+    "commands": [
+      "curl -s localhost:9090/metrics | grep -E 'prometheus_remote_storage_(highest_timestamp_in_seconds|queue_highest_sent_timestamp_seconds|samples_pending|shards)'",
+      "journalctl -u prometheus --since '2 hours ago' | grep -i remote | tail -20",
+      "watch -n 30 'curl -s localhost:9090/metrics | grep queue_highest_sent'"
+    ],
+    "tags": [
+      "remote-write",
+      "wal",
+      "backpressure",
+      "long-term-storage"
+    ],
+    "sources": [
+      {
+        "title": "Remote write tuning | Prometheus",
+        "url": "https://prometheus.io/docs/practices/remote_write/"
+      }
+    ],
+    "flow": {
+      "title": "Endpoint back: verify catch-up, then declare recovery",
+      "steps": [
+        {
+          "t": "Endpoint down for 75 minutes",
+          "d": "Samples queue while remote_write retries; the WAL still holds unsent data.",
+          "k": "check"
+        },
+        {
+          "t": "Delete WAL or raise shards",
+          "d": "Deleting the WAL loses unsent data; 200 shards can exceed memory headroom.",
+          "k": "bad"
+        },
+        {
+          "t": "Compare timestamp lag per destination",
+          "d": "Read highest appended and highest sent timestamps and compute the lag.",
+          "k": "cmd"
+        },
+        {
+          "t": "Verify catch-up and coverage",
+          "d": "Lag must shrink under sustained throughput and the store must hold the outage interval.",
+          "k": "check"
+        },
+        {
+          "t": "Recovery declared after checks",
+          "d": "Only verified coverage and shrinking lag close the incident; the loss window is watched until then.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O20",
+    "cat": "observability",
+    "difficulty": "expert",
+    "company": "Apple-style",
+    "title": "Prometheus restart: 25 minute WAL replay ends in an OOM kill",
+    "scenario": "A single-node Prometheus with about 9 million active series was restarted for a kernel patch. Startup spent 25 minutes replaying the write-ahead log, memory climbed to the container limit during replay, and the process was OOM-killed twice before it finished. Restart loops now delay every alert. The host has a 16 GB limit and the team keeps the default storage layout.",
+    "question": "Which action best addresses the slow start and the OOM risk without losing data?",
+    "options": [
+      "Delete the wal directory so Prometheus starts with an empty head, since replay is the only cause of slow starts and data is scraped again within minutes.",
+      "Confirm from the logs and the head series metric that replay is the slow step, size memory for the head series with headroom for replay, keep the WAL intact, and enable memory-snapshot-on-shutdown so future clean restarts replay less.",
+      "Move to a clustered Prometheus with two replicas, since replicated local storage splits the WAL across nodes so each one replays only half the samples.",
+      "Set the WAL segment size to 1 MB so replay reads segments in parallel, since smaller units let the reads overlap and the total replay time falls with the number of segments, and the head stays the same size for the whole restart window on the host."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: the WAL holds samples not yet compacted into blocks, so deleting it loses recent data, and re-scraping restores only current values, not the lost history.",
+      "Correct: replay is the slow step, the head series count drives memory during replay, the snapshot flag stores in-memory state for clean restarts, and the WAL must stay to protect the data.",
+      "Wrong: local storage is single-node and is not clustered or replicated; a second replica does not split one node's WAL, and the data directory is not shared.",
+      "Wrong: segment size does not change how much data replay must read; the same samples sit in the WAL either way, so the total replay work is unchanged."
+    ],
+    "explanation": "After a restart, Prometheus must rebuild its in-memory head, which holds the newest series and their samples, before it can serve queries again. Without a memory snapshot, that state is restored by replaying the write-ahead log, which is why startup can be slow. The WAL keeps raw samples that have not yet been compacted into two-hour blocks, so it is much larger than the block files, and the server keeps at least three WAL files. Memory during replay follows the number of active series in the head, so a 9 million series server needs headroom well above its steady state. Diagnose first: read the logs for the replay progress, check the head series count on a healthy run with the prometheus_tsdb_head_series metric, and measure the WAL directory with du. Then fix. Size the memory limit for the head series with headroom, keep the WAL intact, and enable the memory-snapshot-on-shutdown feature (assumption: Prometheus 2.x), which writes in-memory chunks and series information to disk at shutdown so that later restarts replay only the part the snapshot does not cover. Reduce the series count separately, through a cardinality review, and do not rely on a restart as a fix.",
+    "commands": [
+      "du -sh /var/lib/prometheus/wal",
+      "curl -s localhost:9090/metrics | grep prometheus_tsdb_head_series",
+      "journalctl -u prometheus --since '30 minutes ago' | tail -40"
+    ],
+    "tags": [
+      "wal",
+      "restart",
+      "memory",
+      "tsdb"
+    ],
+    "sources": [
+      {
+        "title": "Feature flags | Prometheus",
+        "url": "https://prometheus.io/docs/prometheus/latest/feature_flags/"
+      },
+      {
+        "title": "Storage | Prometheus",
+        "url": "https://prometheus.io/docs/prometheus/latest/storage/"
+      }
+    ],
+    "flow": {
+      "title": "Slow restart: diagnose replay, then size memory",
+      "steps": [
+        {
+          "t": "Replay takes 25 minutes",
+          "d": "Startup rebuilds the head from the WAL before queries are served.",
+          "k": "check"
+        },
+        {
+          "t": "Delete the WAL to start fast",
+          "d": "Removing the WAL discards samples that exist nowhere else.",
+          "k": "bad"
+        },
+        {
+          "t": "Read head series and WAL size",
+          "d": "Compare the head series count and WAL directory with a healthy run.",
+          "k": "cmd"
+        },
+        {
+          "t": "Size memory, enable snapshot",
+          "d": "Add headroom for replay and enable memory-snapshot-on-shutdown.",
+          "k": "check"
+        },
+        {
+          "t": "Restart completes without OOM",
+          "d": "Replay fits in memory and later restarts replay less.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O21",
+    "cat": "observability",
+    "difficulty": "expert",
+    "company": "Yahoo-style",
+    "title": "Partition floods on-call with 400 pages: fix grouping and inhibition",
+    "scenario": "A regional network partition isolated one cluster and fired about 400 per-instance alerts within two minutes. The Alertmanager route groups by instance with group_wait set to 10 seconds, and there is no inhibition rule. On-call received 400 pages and could not see the single cause. The cluster-unreachable alert was firing the whole time and carries the cluster label.",
+    "question": "Which change most directly reduces the page storm while keeping the cause visible?",
+    "options": [
+      "Set group_wait to 0s so each new group first notifies immediately, which leaves less time for related alerts and the inhibiting source alert to arrive; it does not merge the 400 instance groups.",
+      "Group by cluster and alertname, add an inhibit rule so the cluster-unreachable alert mutes dependent alerts for that cluster, and tune group_wait.",
+      "Silence each per-instance alert by hand from the Alertmanager UI, one at a time, since silences are the only mechanism that suppresses notifications while an outage lasts, and each silence needs an expiry.",
+      "Set repeat_interval to 24h so the 400 alerts are spread across a day of notifications, which keeps the on-call load under control while the partition is handled by the network team."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: a zero group_wait sends the first notification at once, so related alerts and the inhibiting source alert may not arrive in time; it does not merge the 400 instance groups.",
+      "Correct: grouping by cluster and alertname collapses the per-instance alerts, and inhibition mutes dependents while the source fires; the single page holds only if the source alert arrives before its dependents and the target matchers cover the intended alerts.",
+      "Wrong: silences are manual and per matcher, so they do not scale to a partition; inhibition is the automatic mechanism meant for a known dependency like this one.",
+      "Wrong: repeat_interval controls how often a still-firing group is re-notified; it does not spread or merge the initial notifications, so the first 400 pages still arrive."
+    ],
+    "explanation": "Alertmanager receives alerts and routes them. A route groups alerts by chosen labels, so that alerts sharing those labels become one notification. The first notification for a new group waits for group_wait, later changes to the group wait for group_interval, and a still-firing group is re-sent after repeat_interval. Here the route grouped by instance, so each of the 400 instances formed its own group and paged separately. Grouping by cluster and alertname merges the per-instance alerts of one cluster into one notification; group_by controls only the grouping. Inhibition is a separate step: while the cluster-unreachable alert fires, it suppresses notifications for alerts whose labels match the target matchers, and equal labels such as cluster tie the two together. The single page holds only if the source alert arrives before its dependents, and the target matchers cover the intended alerts and no others. A zero group_wait sends each new group first notification immediately, which leaves less time for related alerts and the source alert to arrive, and it does not merge groups. Assumption: Alertmanager 0.22 or later, which uses source_matchers and target_matchers. Use a short but non-zero group_wait, and check the change with amtool before rollout, so the routing tree and inhibit rules are proven on current alerts. Silences and repeat_interval are useful, but they do not fix how notifications are structured.",
+    "commands": [
+      "amtool check-config /etc/alertmanager/alertmanager.yml",
+      "amtool alert query --active",
+      "amtool config routes show --config.file=/etc/alertmanager/alertmanager.yml"
+    ],
+    "tags": [
+      "alertmanager",
+      "grouping",
+      "inhibition",
+      "on-call"
+    ],
+    "sources": [
+      {
+        "title": "Alertmanager | Prometheus",
+        "url": "https://prometheus.io/docs/alerting/latest/alertmanager/"
+      },
+      {
+        "title": "Configuration | Prometheus",
+        "url": "https://prometheus.io/docs/alerting/latest/configuration/"
+      }
+    ],
+    "flow": {
+      "title": "Partition page storm: group, inhibit, verify",
+      "steps": [
+        {
+          "t": "400 pages in two minutes",
+          "d": "Grouping by instance turned one cluster outage into 400 notifications.",
+          "k": "check"
+        },
+        {
+          "t": "Zero wait does not merge groups",
+          "d": "Each new group notifies immediately, leaving less time for related alerts or inhibition; the 400 instance groups remain separate.",
+          "k": "bad"
+        },
+        {
+          "t": "amtool check-config",
+          "d": "Validate the new route and inhibit rules before reloading.",
+          "k": "cmd"
+        },
+        {
+          "t": "Group by cluster, inhibit",
+          "d": "Grouping is by cluster and alertname; inhibition suppresses matching dependents.",
+          "k": "check"
+        },
+        {
+          "t": "One page, if timing and matchers hold",
+          "d": "If the source alert arrives first and the matchers cover only the intended alerts, responders see one cause.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O22",
+    "cat": "observability",
+    "difficulty": "expert",
+    "company": "Walmart-style",
+    "title": "CPU up 35 percent after a release: read the profile before the code",
+    "scenario": "A ranking service's CPU per request rose about 35 percent after release 4.8 while traffic was unchanged. A continuous profiler collects stack samples from every replica. The team has profiles from the day before and the day after the release, for the same traffic hours. Host dashboards show higher CPU, and no other process on the hosts changed.",
+    "question": "What is the most defensible next step?",
+    "options": [
+      "Read the x-axis of the flame graph as a timeline, since the widest frame at the right edge is the most recent CPU use and points straight at the function added in release 4.8.",
+      "Count the stack depth of each flame graph, since a deeper graph after the release means more CPU work, and the release that added the most frames is the regression.",
+      "Trust the host CPU graph, which proves the regression is in the application because host CPU rose right after the deploy and no other process changed.",
+      "Compare before and after profiles for the same workload, read the widest top frames and their ancestors, then confirm the suspected path with a benchmark or canary, since a sampled profile shows where CPU went but not on its own why."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: the flame graph x-axis is the sorted sample population, not time, so a wide frame on the right edge carries no recency meaning.",
+      "Wrong: stack depth does not measure CPU; a profile can be deeper with less CPU, and frame width, not depth, reflects each frame's share of samples.",
+      "Wrong: host CPU shows the machine is busier but not which code path used the time, and timing alone does not prove the application caused it.",
+      "Correct: comparing matched profiles isolates the frames whose share grew, and a targeted check confirms the cause; sampled data shows where time went, not a proof by itself."
+    ],
+    "explanation": "A continuous profiler samples the call stacks of running processes over time and aggregates them. In a flame graph, the y-axis is stack depth, the x-axis is the sorted sample population rather than time, and the width of each frame is the share of samples that included it. The top edge shows what was on CPU, with its callers below it. That makes a flame graph good at saying where CPU time went in one profile. A regression needs two profiles: one from before the release and one from after, for the same traffic hours, so that a change in traffic mix does not look like a code change. Compare the frames whose share grew, then read their ancestors to find the code path. A sampled profile is evidence of where time went, not proof of why it went there, so confirm the suspected path with a benchmark or a canary with the release reverted or split. Assumption for the commands: the service is written in Go and its profiles are stored as pprof files. The host CPU graph shows that the machine is busier, which is useful context but cannot isolate the code path by itself.",
+    "commands": [
+      "go tool pprof -top -nodecount=20 after.pb.gz",
+      "go tool pprof -top -diff_base before.pb.gz after.pb.gz",
+      "kubectl get deploy ranking -n search -o jsonpath='{.spec.template.spec.containers[0].image}'"
+    ],
+    "tags": [
+      "profiling",
+      "flame-graph",
+      "regression",
+      "cpu"
+    ],
+    "sources": [
+      {
+        "title": "Flame Graphs",
+        "url": "https://www.brendangregg.com/flamegraphs.html"
+      },
+      {
+        "title": "Google-Wide Profiling: A Continuous Profiling Infrastructure for Data Centers",
+        "url": "https://research.google/pubs/google-wide-profiling-a-continuous-profiling-infrastructure-for-data-centers/"
+      }
+    ],
+    "flow": {
+      "title": "CPU up after release: profile, then verify",
+      "steps": [
+        {
+          "t": "CPU per request up 35 percent",
+          "d": "Traffic is unchanged, so the extra work is inside the service.",
+          "k": "check"
+        },
+        {
+          "t": "Read the x-axis as time",
+          "d": "The flame graph x-axis is sorted samples, not time; the reading is wrong.",
+          "k": "bad"
+        },
+        {
+          "t": "Diff before and after profiles",
+          "d": "Compare matched traffic hours and read the frames whose share grew.",
+          "k": "cmd"
+        },
+        {
+          "t": "Confirm with benchmark or canary",
+          "d": "Check the suspected path in isolation before deciding on a rollback.",
+          "k": "check"
+        },
+        {
+          "t": "Path confirmed, fix scoped",
+          "d": "The regression is tied to a named code path and a reversible change.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O23",
+    "cat": "observability",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "Synthetic probe green, mobile checkout failing: measurement point",
+    "scenario": "A synthetic probe runs from a data-center VM every minute against the checkout homepage and a test cart. It reports 200 OK in about 120 ms, and its SLO panel stays green. Real-user monitoring from the mobile app shows 6 percent of checkout attempts failing on one carrier network in one region, with normal results for desktop users in other regions.",
+    "question": "What is the most accurate interpretation, and what should the team do?",
+    "options": [
+      "The two signals measure different things at different points: the probe checks one path from one network, while real-user data samples many users across carriers, devices and regions; segment RUM errors by those dimensions and add vantage-point probes.",
+      "The probe is wrong and should be removed, since real-user monitoring is always more accurate than any synthetic check and the two sources measure the same thing.",
+      "Add more application-internal counters, since internal metrics are the only signal that reflects what a customer experiences.",
+      "The real-user data must be broken, because a single 200 OK from a working probe proves that the checkout flow works for every customer on every carrier, device and network path, so the app data should be discarded as noise from the field and the segmentation effort should stop."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: black-box probes check externally visible behaviour along one path, while user data samples the real population; the disagreement is a coverage gap that segmentation and vantage-point probes address.",
+      "Wrong: real-user data is not always more accurate, and the two views are complementary; the SRE approach combines heavy white-box monitoring with modest but critical black-box monitoring.",
+      "Wrong: white-box internals show what the service does, but they cannot see failures on one carrier network before requests reach the service, so they do not reflect the edge experience.",
+      "Wrong: one 200 OK on one path from one network is a single observation; it cannot prove that every customer path works, and it does not outweigh segmented user data."
+    ],
+    "explanation": "Black-box monitoring tests externally visible behaviour as a user would see it. It is symptom-oriented and reports problems that are happening now. White-box monitoring inspects internals such as logs, endpoints and instrumentation, and can predict problems before they appear. The SRE approach uses both: heavy white-box monitoring, and modest but critical black-box monitoring. A probe that runs from a data-center VM measures the path from that network to the checkout pages, which shares little with a mobile client on a carrier network in one region. The probe can be green while failures concentrate on that carrier path, which is exactly the 6 percent that real-user monitoring shows. The right response is to treat the disagreement as a measurement-point gap, not as a broken signal. Segment the real-user errors by carrier, region, app version and device class to find the concentration. Then add probes from vantage points that resemble the failing population, if they can be run safely, and keep the existing probe, because it still shows that the homepage and test cart respond. Compare the failure codes on the carrier path with the probe's results before drawing a conclusion about the cause.",
+    "commands": [
+      "curl -s -o /dev/null -w '%{http_code} %{time_total}' https://shop.example/checkout/test",
+      "dig +short checkout.shop.example",
+      "kubectl get pods -n shop -o wide"
+    ],
+    "tags": [
+      "blackbox",
+      "rum",
+      "synthetic-monitoring",
+      "measurement"
+    ],
+    "sources": [
+      {
+        "title": "Google SRE: SRE Responsibilities and Management Frameworks",
+        "url": "https://sre.google/sre-book/monitoring-distributed-systems/"
+      }
+    ],
+    "flow": {
+      "title": "Probe green, users failing: segment and extend",
+      "steps": [
+        {
+          "t": "Probe green, RUM shows 6 percent",
+          "d": "One carrier network in one region fails while the probe passes.",
+          "k": "check"
+        },
+        {
+          "t": "Remove the probe as wrong",
+          "d": "The probe shows one path from one network; removing it hides that path.",
+          "k": "bad"
+        },
+        {
+          "t": "Probe the homepage and cart",
+          "d": "Confirm the probe path responds, and check DNS from the same vantage.",
+          "k": "cmd"
+        },
+        {
+          "t": "Segment RUM by carrier and region",
+          "d": "Find the population that fails and the failure codes it sees.",
+          "k": "check"
+        },
+        {
+          "t": "Vantage probes match the failure",
+          "d": "Add probes that resemble the failing population and keep the old probe.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O24",
+    "cat": "observability",
+    "difficulty": "hard",
+    "company": "Apple-style",
+    "title": "Load balancer shows 99.95 percent; clients see 98.7 percent",
+    "scenario": "A mobile API's SLI is computed from load balancer access logs, where availability over 28 days is 99.95 percent. The mobile app's own telemetry, measured on the device around each call, shows 98.7 percent successful calls over the same period. The gap is largest at peak hours in regions with weaker networks, where requests time out or fail TLS handshakes before the load balancer logs them.",
+    "question": "Which statement best explains the gap and what should change?",
+    "options": [
+      "The load balancer number is the true availability, because availability is the fraction of requests the load balancer sees succeed, and client-side timeouts sit outside the service boundary, so they should not count toward the SLO for any customer segment.",
+      "Client-side measurement is always wrong because phones have unreliable clocks and networks, so the load balancer figure should stay as the SLO without comparing the two.",
+      "The load balancer SLI is a server-side proxy that cannot see requests failing before they reach it, such as DNS, connect or TLS failures and client timeouts, so measure the SLI closer to the user and keep the gap as a signal.",
+      "Move the SLI to the database layer, since every successful user request writes to the database, so the database success rate is the best proxy for what the user experienced in every region, on every client platform, and across every shard that the team already operates."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: that definition hides failures the user feels; a boundary that excludes client timeouts measures the service's own view, not the user's experience.",
+      "Wrong: client measurements can be noisy, but they are often the more user-relevant measure; discarding them removes the signal that exposes the gap.",
+      "Correct: the load balancer SLI is a proxy for the user-facing SLI, failures before the load balancer logs them are invisible to it, and the gap is itself a finding to act on.",
+      "Wrong: database writes happen for only some requests, and the database cannot see failures in DNS, TLS or the network path, so it is a weaker proxy."
+    ],
+    "explanation": "An SLI should measure the service level of interest directly, but teams often use a proxy when the true measure is hard to obtain. Here the load balancer logs are a proxy: availability is the fraction of well-formed requests that succeed, and the load balancer only counts requests that reach it. Arithmetic on the two numbers: the load balancer failure rate is 100 minus 99.95, which is 0.05 percent, and the client failure rate is 100 minus 98.7, which is 1.3 percent. The client figure is 1.3 divided by 0.05, or 26 times, the failure rate of the server view. Failures from DNS lookups, connection setup, TLS handshakes and client-side timeouts can all happen before a request is logged at the load balancer, so the server-side number cannot see them. Client-side latency is often the more user-relevant measurement, but measuring it at the client may be harder to make reliable, which is why the server number is used. The right change is to measure closer to the user, for example with client telemetry or synthetic checks from the affected networks, and to keep both numbers, because the gap between them shows where users fail before the service sees the request. Assumption: the device telemetry uses the same success definition as the SLO.",
+    "commands": [
+      "curl -sS -o /dev/null -w '%{http_code} %{time_total}' https://api.example.com/v1/cart",
+      "dig +short api.example.com",
+      "openssl s_client -connect api.example.com:443 -servername api.example.com < /dev/null"
+    ],
+    "tags": [
+      "sli",
+      "slo",
+      "load-balancer",
+      "measurement"
+    ],
+    "sources": [
+      {
+        "title": "Google SRE - Defining slo: service level objective meaning",
+        "url": "https://sre.google/sre-book/service-level-objectives/"
+      }
+    ],
+    "flow": {
+      "title": "Server SLI high, client SLI low: find the gap",
+      "steps": [
+        {
+          "t": "LB says 99.95, clients 98.7",
+          "d": "Server-side availability disagrees with device telemetry over the same period.",
+          "k": "check"
+        },
+        {
+          "t": "Trust the LB number as truth",
+          "d": "The proxy cannot see failures before the load balancer logs a request.",
+          "k": "bad"
+        },
+        {
+          "t": "Probe DNS and TLS from the edge",
+          "d": "Check resolution and handshake on the path the failing clients use.",
+          "k": "cmd"
+        },
+        {
+          "t": "Measure closer to the user",
+          "d": "Add client telemetry or synthetic checks from the weaker networks.",
+          "k": "check"
+        },
+        {
+          "t": "Both SLIs kept, gap tracked",
+          "d": "The gap becomes a signal for where users fail before the service sees them.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O25",
+    "cat": "observability",
+    "difficulty": "hard",
+    "company": "Yahoo-style",
+    "title": "Java stack traces split into dozens of log records",
+    "scenario": "A Java order service writes exceptions to a plain application log file on a virtual machine. Fluent Bit 1.9 tails that file with a plain tail input and no multiline parser, and it ships each line as a separate record to the log store. A single NullPointerException now appears as 30 or more records, the first holding the message and the rest holding only stack frames, so searches for the exception return fragments.",
+    "question": "What is the correct fix?",
+    "options": [
+      "Raise buffer_max_size on the tail input to 10 MB so the input can hold the whole exception, since the multiline buffer is limited by that setting and a larger buffer lets each trace fit in one record.",
+      "Set skip_long_lines on the tail input so stack frames are dropped instead of split, which keeps each exception in one record and avoids the need for any multiline rule.",
+      "Set multiline.parser java on the tail input, which needs Fluent Bit 1.8 or later, check it against a sample file with one exception, and watch memory, since the multiline buffer is not capped by buffer_max_size.",
+      "Add a Lua filter that joins each line with the previous record, since joining neighbouring lines needs no event boundary rules and keeps the pipeline simple."
+    ],
+    "answer": 2,
+    "why": [
+      "Wrong: buffer_max_size does not cap the multiline buffer, so raising it does not change how the lines are grouped into events.",
+      "Wrong: skip_long_lines is not applied to multiline messages, and dropping frames would destroy the stack trace the team needs.",
+      "Correct: the java multiline parser groups the start line and its continuation lines into one event on the tail input; because the buffer is not capped by buffer_max_size, memory must be watched.",
+      "Wrong: blind concatenation of neighbouring lines has no event boundaries, so it can merge unrelated records and cannot tell where one exception ends."
+    ],
+    "explanation": "A stack trace spans several lines, but a log shipper treats every line as an event unless told otherwise. Fluent Bit multiline parsing combines lines that belong to one event. A rule set has a start state, a regex matching the first line, and continuation states with regexes matching the following lines; each rule names a state, a regex and the next state. Fluent Bit includes built-in parsers for Java, so the tail input here gets multiline.parser java. Assumption: Fluent Bit 1.8 or later, where the multiline.parser option is available on the tail input; the team runs 1.9. This scenario reads a plain file, so the tail input path points at the application log. Container logs are a different case: they carry runtime-format wrappers (docker or cri) that need that handling before Java assembly is applied. Fluent Bit also has a multiline filter that can reassemble records, but the input parser is the direct fit when the tail input reads the file. Verify with a sample that holds one exception before rollout, because a start rule that is too loose will still split or merge the wrong lines. The docs list limits: the multiline buffer is not capped by buffer_max_size, skip_long_lines is not applied to multiline messages, and the time key cannot be read from inside a multiline body. Memory for an unusually long trace therefore has to be watched rather than assumed bounded by the input buffer setting. Dropping long lines or raising the buffer does not reassemble records that are already split.",
+    "commands": [
+      "tail -n 60 /var/log/orders/app.log",
+      "fluent-bit --version",
+      "journalctl -u fluent-bit -n 50"
+    ],
+    "tags": [
+      "fluent-bit",
+      "multiline",
+      "stack-trace",
+      "logging"
+    ],
+    "sources": [
+      {
+        "title": "Multiline parsing | Fluent Bit: Official Manual",
+        "url": "https://docs.fluentbit.io/manual/data-pipeline/parsers/multiline-parsing"
+      }
+    ],
+    "flow": {
+      "title": "Split stack traces: add a multiline parser",
+      "steps": [
+        {
+          "t": "One exception, 30 records",
+          "d": "The tail input emits each line as its own event, so searches return fragments.",
+          "k": "check"
+        },
+        {
+          "t": "Raise buffer_max_size",
+          "d": "The multiline buffer is not capped by that setting; the grouping is unchanged.",
+          "k": "bad"
+        },
+        {
+          "t": "Read one exception in the log",
+          "d": "Inspect the start line and its continuation lines to write the rule.",
+          "k": "cmd"
+        },
+        {
+          "t": "Set multiline.parser java",
+          "d": "Group lines into one event on the tail input and test with a sample file.",
+          "k": "check"
+        },
+        {
+          "t": "Exception in one record",
+          "d": "Searches return the full trace; memory use of long traces is watched.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O26",
+    "cat": "observability",
+    "difficulty": "expert",
+    "company": "Walmart-style",
+    "title": "Span explosion: attribute and event growth in a batch loop",
+    "scenario": "A batch reconciliation service adds one span event per item and attaches the full SQL text as a span attribute. A single trace now has 5,000 events on one span, and the SDK warns that events and attributes are being dropped. The tracing backend bill has doubled, and slow reconciliation runs are missing from trace search because most traces are sampled at the head with a flat 10 percent rate.",
+    "question": "Which change best controls cost while keeping the traces you need?",
+    "options": [
+      "Bound span growth with one summary event per batch and no SQL text in attributes, then for the selected service replace the restrictive 10 percent head policy so complete candidate traces reach a collector tail sampler, preserving parent-based behaviour; route each trace ID to one collector instance or load-balancing exporter and size decision_wait and num_traces for the load, because upstream sampling limits what the tail sampler can see.",
+      "Raise the span attribute and event limits to 10,000 so no data is discarded, since the default limits exist only to protect development systems and production should have no limit for every service in the batch fleet, across all environments and regions, and every reconciliation run should keep its full per-item history for audit purposes, and retain every per-item event for the full reconciliation history without any sampling of batches or items at all.",
+      "Turn off tracing for this service and rely on logs, since logs contain the same per-item detail at lower cost and the trace data adds no value for batch jobs.",
+      "Switch the SDK to head sampling at 100 percent, since head sampling sees every span and so keeps every error, which removes the need for any decision at the collector, and the collector can stay exactly as it is today with no tuning or extra pipeline stages to maintain, while every trace is kept in full for the whole retention period of the backend, and the tracing bill would stay flat as traffic grows across every service in the fleet and every team that owns one."
+    ],
+    "answer": 0,
+    "why": [
+      "Correct: bounding span size at the source, and replacing the head policy so complete candidate traces reach one tail-sampling decision point, keeps error and slow traces that a 10 percent head decision would drop; routing and buffer sizing make the decision reliable.",
+      "Wrong: the default limits protect memory and backend cost; raising them to 10,000 increases the data kept per span and does not stop the growth.",
+      "Wrong: logs and traces answer different questions; turning off tracing removes the causal view across services, and logs do not replace span timing.",
+      "Wrong: head sampling decides before the outcome is known, so 100 percent keeps everything and does not reduce cost; a head decision cannot select traces by error or latency."
+    ],
+    "explanation": "The OpenTelemetry SDK applies span limits to protect memory and backend cost: caps on attribute count, event count and link count, plus per-event and per-link attribute counts, with defaults of 128 each in the spec. When an attribute, event or link is discarded, the SDK should log a message, at most once per span. That warning is the first clue. The growth comes from the code: one event per item across 5,000 items, and the full SQL text on every span. Bound it at the source with one summary event per batch and no SQL text in attributes. Sampling is the second lever, and the order matters. A head decision is made when the trace starts, so a flat 10 percent keeps about one trace in ten regardless of outcome. A tail sampler in the collector can keep error and slow traces, but only for traces it receives. A trace dropped by the SDK head decision never reaches the collector, so tail sampling cannot recover it. For the selected service, replace the restrictive head policy so that complete candidate traces are sent onward, while keeping parent-based behaviour so that child spans follow their parent decision. Tail sampling decides after considering all or most spans of a trace, so every span of a trace must reach one decision point: route by trace ID to a single collector instance, or use a load-balancing exporter keyed on trace ID. Plan capacity for the buffered traces and set decision_wait and num_traces so the buffer is bounded; spans that arrive after the wait expires are decided on partial data. Upstream sampling limits what the tail sampler can see, so count what arrives. Check the collector accepted, refused and exported span counters at its telemetry endpoint before and after the change. Test with controlled slow, error and normal traces that have known IDs: all of them should reach one decision point, and the policy-eligible ones should be retained. Assumption: the collector is the contrib distribution with the tail sampling processor, and its telemetry endpoint is set in its service telemetry configuration.",
+    "commands": [
+      "kubectl logs deploy/reconciler -n batch --tail=200 | grep -i dropped",
+      "curl -s http://otel-collector.batch.svc:8888/metrics | grep -E 'otelcol_(receiver_accepted|receiver_refused|exporter_sent)_spans'",
+      "kubectl get deploy reconciler -n batch -o jsonpath='{.spec.template.spec.containers[0].env}'"
+    ],
+    "tags": [
+      "opentelemetry",
+      "span-limits",
+      "tail-sampling",
+      "cost"
+    ],
+    "sources": [
+      {
+        "title": "Tracing SDK | OpenTelemetry",
+        "url": "https://opentelemetry.io/docs/specs/otel/trace/sdk/"
+      },
+      {
+        "title": "Sampling | OpenTelemetry",
+        "url": "https://opentelemetry.io/docs/concepts/sampling/"
+      }
+    ],
+    "flow": {
+      "title": "Span explosion: bound growth, then sample completely",
+      "steps": [
+        {
+          "t": "5,000 events on one span",
+          "d": "The SDK warns that events and attributes are being dropped.",
+          "k": "check"
+        },
+        {
+          "t": "Raise the limits to 10,000",
+          "d": "Higher caps store more per span and grow the bill; growth continues.",
+          "k": "bad"
+        },
+        {
+          "t": "Read accepted, refused, exported",
+          "d": "Compare receiver and exporter span counters at the collector telemetry endpoint.",
+          "k": "cmd"
+        },
+        {
+          "t": "Head policy replaced, routing set",
+          "d": "Complete candidate traces reach one tail-sampling decision point with bounded buffers.",
+          "k": "check"
+        },
+        {
+          "t": "Controlled traces behave as expected",
+          "d": "Known slow and error traces reach one decision point and are kept; normal ones are sampled.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O27",
+    "cat": "observability",
+    "difficulty": "hard",
+    "company": "General",
+    "title": "Series vanishes from graphs after pod restart: staleness",
+    "scenario": "A per-pod queue depth gauge is graphed on an on-call dashboard. After a rolling restart, each old pod line stops at the moment it was replaced, and the new pods appear with new labels. The alert on queue depth has for: 5m, so it fires only after its condition has been true for five minutes, and that condition stays true for the new series. A colleague says the old series should still be there until retention runs out.",
+    "question": "Which statement correctly describes the behaviour?",
+    "options": [
+      "Series disappear only when retention expires, so a replaced pod keeps answering instant queries at current timestamps for the full retention period, and the alert keeps reading stale values until then.",
+      "Prometheus fills gaps by drawing a straight line between the last and next sample, so the graph never shows a true drop, and absent-style alerts cannot fire on a replaced pod, even when the series has been missing for a long time.",
+      "A series disappears when its label set changes, so the new pod label creates a new series, and the old one keeps answering instant queries at the current time for fifteen days, and every alert rule that selects it.",
+      "When a target stops returning a series, Prometheus marks it stale, so instant selectors stop carrying its last value forward; history stays queryable until retention removes it."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: retention removes stored history, but a series that stopped being returned is marked stale, so instant selectors no longer carry its value forward at current timestamps.",
+      "Wrong: Prometheus does not interpolate across a stale series; a graph shows a drop after the last sample, so absent-style alerts can fire on replacement.",
+      "Wrong: a new label set creates a new series, but the old series does not keep answering instant queries at current timestamps; it goes stale when its target stops returning it.",
+      "Correct: staleness ends the carry-forward of the last value at later timestamps, the lookback window only limits how far back a selector looks, and historical samples remain queryable until retention removes them."
+    ],
+    "explanation": "Prometheus does not store a value for every timestamp. For each evaluation time, an instant selector uses the newest sample within a lookback period, which defaults to five minutes and can be changed with a flag or the lookback_delta parameter. The lookback window only limits how far back that search looks; it is not a retention setting. Staleness is a separate mechanism. When a target stops returning a series it previously returned, the series is marked stale, and a removed target series go stale soon after removal. From that point, instant selectors stop carrying the last value forward, so the graph ends at the last sample the old pod produced. The stored samples are not erased at that moment: they remain in storage and stay queryable at their historical timestamps until retention removes them. The new pod has a new label set and therefore a new series, which begins when its samples arrive. The series API is the wrong diagnostic here, because it returns label sets only, with no timestamped samples or liveness, and it can return series that are already stale. Use timestamped instant queries instead: evaluate the explicit old pod selector at a time before the restart and again well after the stale marking. The first should return a value and the second should return no value. Then run a range-vector query over the old selector around the replacement time to see the retained samples. The alert has for: 5m. Its predicate stays true for the new series, so the five-minute wait is the for duration; it is not caused by staleness or the lookback window. Assumption: the metric is scraped directly from each pod, not pushed through a gateway.",
+    "commands": [
+      "curl -s -G localhost:9090/api/v1/query --data-urlencode 'query=orders_queue_depth{pod=\"order-worker-7f9c\"}' --data-urlencode 'time=2026-11-26T10:00:00Z'",
+      "curl -s -G localhost:9090/api/v1/query --data-urlencode 'query=orders_queue_depth{pod=\"order-worker-7f9c\"}' --data-urlencode 'time=2026-11-26T10:30:00Z'",
+      "curl -s -G localhost:9090/api/v1/query --data-urlencode 'query=orders_queue_depth{pod=\"order-worker-7f9c\"}[30m]' --data-urlencode 'time=2026-11-26T10:30:00Z'",
+      "kubectl get pods -n orders -l app=order-worker -o wide"
+    ],
+    "tags": [
+      "staleness",
+      "lookback",
+      "gaps",
+      "alerting"
+    ],
+    "sources": [
+      {
+        "title": "Querying basics | Prometheus",
+        "url": "https://prometheus.io/docs/prometheus/latest/querying/basics/"
+      }
+    ],
+    "flow": {
+      "title": "Graph ends at replacement: staleness, not retention",
+      "steps": [
+        {
+          "t": "Old pod line stops at restart",
+          "d": "The per-pod series ends at its last scrape during the rollout.",
+          "k": "check"
+        },
+        {
+          "t": "Blame retention",
+          "d": "Retention removes stored history; it is not what ends the line on the graph.",
+          "k": "bad"
+        },
+        {
+          "t": "Timestamped queries, before and after",
+          "d": "Evaluate the old pod selector before the restart and well after stale marking.",
+          "k": "cmd"
+        },
+        {
+          "t": "Carry-forward stops, history stays",
+          "d": "Instant queries return no value; the range query still shows retained samples.",
+          "k": "check"
+        },
+        {
+          "t": "Alert timing explained",
+          "d": "The alert waits for its for: 5m clause while its predicate stays true.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O28",
+    "cat": "observability",
+    "difficulty": "expert",
+    "company": "Apple-style",
+    "title": "Thanos downsampling: 5m retention shorter than the hourly pass",
+    "scenario": "A team runs Thanos with compactor retention set by --retention.resolution-raw=3d, --retention.resolution-5m=7d and --retention.resolution-1h=1y. The deployment has been running for more than 10 days, so 5m data has existed well past its 7 day retention. The one-year hourly view for capacity planning returns no points at all, even though the raw and 5 minute views show data. Bucket inspection finds no 1h blocks. The compactor runs normally and logs no errors.",
+    "question": "What is the most likely cause, and what is the right fix?",
+    "options": [
+      "Nothing is wrong: downsampling mainly saves disk space, so 7 days at 5 minute resolution is harmless because the hourly copy is built from raw blocks in parallel by the store gateway.",
+      "The 5m retention of 7 days deletes data before compaction can build a block spanning the roughly 10 day range the hourly pass needs, so no 1h block is produced; set --retention.resolution-5m above that span with margin and verify 1h blocks later.",
+      "Downsampled blocks reproduce every raw query exactly, so the hourly view should match raw queries; an empty view means the query frontend cache is stale.",
+      "The compactor downsamples blocks at ingestion, so the retention flags have no effect on the stored resolutions; the one-year window applies only to raw data and the hourly view is a query-side problem across every tenant, region and query frontend in the fleet, for each team that uses it."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: downsampling is not mainly a storage-saving feature; here the hourly pass needs 5m data that retention has already removed.",
+      "Correct: 5m blocks are deleted at 7 days, before compaction can build a 5m block spanning the roughly 10 day range the hourly pass needs, and raw data kept only 3 days cannot re-create that history; bucket inspection shows no 1h blocks.",
+      "Wrong: downsampled blocks keep aggregates such as count, sum, min and max per interval, not the exact raw sample sequence, so not every raw query is reproduced exactly; the empty view is about missing 1h blocks, not a cache.",
+      "Wrong: the compactor works on stored blocks, and the retention settings decide which resolutions survive; ingestion does not downsample."
+    ],
+    "explanation": "Thanos compactor downsamples in two passes. Compaction works on blocks, and the downsampling thresholds concern the time span a block covers, not only the age of its samples: per the Thanos downsampling documentation, a raw block spanning about 40 hours can be downsampled to 5 minute resolution, and a 5 minute block spanning about 10 days can be downsampled to 1 hour resolution. These numbers are approximate; verify the thresholds for your Thanos version. Each resolution has its own retention, set with --retention.resolution-raw, --retention.resolution-5m and --retention.resolution-1h. Here raw data is kept 3 days, which covers the roughly 40 hour span needed, so 5m blocks can be created from it while that raw data lasts. The 5m retention is 7 days, so 5m data is deleted once it is about 7 days old. Compaction needs 5m blocks that together span roughly 10 days before the hourly pass can build a 1h block, and that span is never retained, so no 1h block is produced. Raw data kept only 3 days cannot re-create the older 5m coverage. The compactor therefore never has the 5m input it needs for 1h, and after the deployment has run beyond 10 days, bucket inspection finds no 1h blocks. Keep two things apart. A missing stored 1h block is a storage fact: check it with thanos tools bucket inspect or the bucket web UI. Query resolution selection is different: the query layer picks a resolution from the time range and step, and with no 1h blocks there is nothing for it to pick. Downsampled data is also lossy by design. Each interval keeps aggregates such as count, sum, min, max and counter aggregates, not the exact raw sample sequence or the precise timing of samples inside each interval. A fine spike shape is not reconstructed, while extremes can still be read through aggregate-aware queries. Fix by raising the 5m retention above the roughly 10 day span with margin, for example --retention.resolution-5m=14d. Changing retention does not recover coverage that was already deleted; it only protects data from now on. Verify 1h blocks after enough retained data has accumulated and compaction and downsampling have completed. Assumption: a Thanos release that has these retention flags, and an object store the compactor can reach.",
+    "commands": [
+      "thanos tools bucket inspect --objstore.config-file=/etc/thanos/bucket.yml",
+      "kubectl -n monitoring logs deploy/thanos-compact --tail=100",
+      "kubectl -n monitoring get deploy thanos-compact -o jsonpath='{.spec.template.spec.containers[0].args}'"
+    ],
+    "tags": [
+      "thanos",
+      "downsampling",
+      "retention",
+      "long-term-storage"
+    ],
+    "sources": [
+      {
+        "title": "Thanos - Highly available Prometheus setup with long term storage capabilities",
+        "url": "https://thanos.io/tip/components/compact.md/"
+      },
+      {
+        "title": "Storage | Prometheus",
+        "url": "https://prometheus.io/docs/prometheus/latest/storage/"
+      }
+    ],
+    "flow": {
+      "title": "Empty hourly view: 5m deleted before the pass",
+      "steps": [
+        {
+          "t": "Hourly view returns nothing",
+          "d": "Raw and 5 minute views show data, but the one-year hourly view is empty.",
+          "k": "check"
+        },
+        {
+          "t": "Blame the query cache",
+          "d": "The cache does not explain missing 1h blocks in storage.",
+          "k": "bad"
+        },
+        {
+          "t": "Inspect blocks by resolution",
+          "d": "List raw, 5m and 1h blocks in the bucket; no 1h blocks appear.",
+          "k": "cmd"
+        },
+        {
+          "t": "5m deleted at 7d, pass at 10d",
+          "d": "5m data is gone before a block spanning about 10 days can exist.",
+          "k": "check"
+        },
+        {
+          "t": "Retention raised past pass age",
+          "d": "Raise --retention.resolution-5m with margin; verify 1h blocks once compaction completes on retained data.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O29",
+    "cat": "observability",
+    "difficulty": "hard",
+    "company": "Yahoo-style",
+    "title": "Blackbox probe up while checkout fails for users",
+    "scenario": "A blackbox exporter runs an http_2xx probe against the shop homepage and its health endpoint, and the alert is based on probe_success. The probe has reported 1 for three weeks. Meanwhile customer support reports checkout failing for about 4 percent of orders, because a payment call on the checkout path fails intermittently. The probe does not call the checkout path.",
+    "question": "What does probe_success equal 1 actually establish, and what should change?",
+    "options": [
+      "The blackbox exporter must be broken, since probe_success can return 1 only when the exporter itself is healthy, which means the metric carries no information about the targets it checks.",
+      "probe_success only shows that one check against one target and module passed; the health endpoint does not exercise checkout, so add probes that follow the user journey.",
+      "Probes are judged only on the HTTP status code, so a 200 response with a broken body passes; switch the module to a ping check so that real failures show up across the whole fleet of blackbox probes.",
+      "Lower the probe frequency to once an hour, since probes that run often add load to the checkout path and hide failures among the normal traffic in the logs, and the alert would simply wait for the next scheduled run."
+    ],
+    "answer": 1,
+    "why": [
+      "Wrong: the exporter reports on its probes; probe_success equal to 1 reflects the result of a check on a target, so the metric is meaningful for that path.",
+      "Correct: a probe is one check against a chosen target and module, and the health endpoint may not touch the payment call that fails; add probes along the user journey.",
+      "Wrong: HTTP modules can check status codes and response bodies, and an ICMP ping does not exercise the checkout path at all.",
+      "Wrong: lowering the frequency slows detection and does not change what the probe covers; it leaves the checkout path unmeasured."
+    ],
+    "explanation": "The blackbox exporter probes endpoints over HTTP, HTTPS, DNS, TCP, ICMP and gRPC, and returns metrics for each probe. A probe is a single check against a chosen target and module, and probe_success reports whether that check succeeded. So probe_success equal to 1 establishes exactly one thing: the module's check passed for that target at that time. It does not show that the payment call works, because the probe does not make it. The health endpoint may return 200 from a process that is fine while a downstream call fails for some users. Debug output and timing metrics show how much of the probe timeout was used and help diagnose the probe, but they describe only that probe's path. The fix is to add probes that follow the user journey, such as a scripted checkout test or a probe of the checkout path, with the body check where it is meaningful. Then compare probe results with the user-side error data, so that a green probe next to a failing user rate is treated as a coverage gap. Keep the existing probe, because it still shows the homepage responds. Assumption: the module is http_2xx with the default settings of the installed exporter version.",
+    "commands": [
+      "curl -s 'http://blackbox-exporter:9115/probe?target=https://shop.example/healthz&module=http_2xx' | grep -E '^probe_(success|duration_seconds)'",
+      "curl -s 'http://blackbox-exporter:9115/probe?target=https://shop.example/checkout/test&module=http_2xx&debug=true' | tail -20",
+      "kubectl -n monitoring get pods -l app=blackbox-exporter -o wide"
+    ],
+    "tags": [
+      "blackbox",
+      "probes",
+      "user-journey",
+      "coverage"
+    ],
+    "sources": [
+      {
+        "title": "GitHub - prometheus/blackbox_exporter: Blackbox prober exporter \u00b7 GitHub",
+        "url": "https://github.com/prometheus/blackbox_exporter"
+      }
+    ],
+    "flow": {
+      "title": "Probe up, checkout down: cover the user path",
+      "steps": [
+        {
+          "t": "probe_success is 1 for 3 weeks",
+          "d": "The homepage and health endpoint respond while checkout fails for 4 percent.",
+          "k": "check"
+        },
+        {
+          "t": "Blame the exporter",
+          "d": "The exporter reports its probes correctly; the probe simply does not cover checkout.",
+          "k": "bad"
+        },
+        {
+          "t": "Probe the health endpoint",
+          "d": "Run the http_2xx module and read probe_success and duration output.",
+          "k": "cmd"
+        },
+        {
+          "t": "Add user-journey probes",
+          "d": "Cover the checkout path and compare with user-side error data.",
+          "k": "check"
+        },
+        {
+          "t": "Checkout covered by a probe",
+          "d": "The probe fails when the payment path fails, matching what users see.",
+          "k": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O30",
+    "cat": "observability",
+    "difficulty": "expert",
+    "company": "Walmart-style",
+    "title": "Error counter increase() returns 12.6 for integer increments",
+    "scenario": "An engineer plots increase(http_errors_total[1h]) for an order service and reads 12.6 errors in the last hour. The counter increments only by whole numbers. Halfway through the hour a process inside the same pod restarted, which reset its counter to zero, while the scrape series labels stayed the same. Another panel uses rate(http_errors_total[5m]) and shows no negative values. The engineer is unsure whether the decimal means samples were lost.",
+    "question": "What is the correct explanation?",
+    "options": [
+      "The counter was corrupted by the restart, so the fractional value shows lost samples; delete the series and let the counter rebuild over a full hour before trusting any panel.",
+      "rate() cannot handle restarts, so a reset makes it return a negative value that the dashboard should clamp to zero with max(); increase() inherits the same flaw.",
+      "irate() is the right function for this counter over one hour, because it uses the last two points and gives the exact integer count of increments within the window.",
+      "increase() corrects for counter resets and extrapolates its result to the full range, so a non-integer like 12.6 is expected and does not mean samples were lost; rate() also corrects for resets and reports a per-second value."
+    ],
+    "answer": 3,
+    "why": [
+      "Wrong: a reset is a normal counter event that Prometheus adjusts for, and deleting the series would discard the history the team needs.",
+      "Wrong: rate() adjusts for breaks in monotonicity such as resets, so it does not return negative values; the clamp is a workaround for a problem that is not there.",
+      "Wrong: irate() uses only the last two points, so it does not count increments over the whole hour and cannot give the window total.",
+      "Correct: the reset adjustment and the extrapolation to the full window together explain a non-integer result; the value is an estimate of the window increase, not a count."
+    ],
+    "explanation": "Prometheus counters only go up, but they reset to zero when the process that exposes them restarts. rate() computes the per-second rate from the range vector and adjusts for breaks in monotonicity such as counter resets, so a restart in the window does not produce a negative value. increase() also adjusts for resets, but its result is extrapolated to cover the full range window. Extrapolation is why the answer can be non-integer even though the counter only increments by whole numbers: the value is an estimate of the increase across the window, not a count of events. The example here is a process restart inside the same pod, so the scrape series keeps its labels and the reset is handled as a counter reset. A new pod would create a new series, which is a different case. delta() works the same way on gauges, and irate() uses only the last two points, so it suits spiky graphs rather than window totals. A fractional increase alone is not evidence of loss. To test for loss, query the raw counter over the same hour and compare the samples on either side of the restart with the increments you expect. Assumption: the series is scraped directly from the pod, so the reset is visible in its samples.",
+    "commands": [
+      "curl -s -G localhost:9090/api/v1/query --data-urlencode 'query=increase(http_errors_total[1h])'",
+      "curl -s -G localhost:9090/api/v1/query --data-urlencode 'query=rate(http_errors_total[5m])'",
+      "kubectl get pods -n orders -o wide"
+    ],
+    "tags": [
+      "counters",
+      "rate",
+      "increase",
+      "reset"
+    ],
+    "sources": [
+      {
+        "title": "Query functions | Prometheus",
+        "url": "https://prometheus.io/docs/prometheus/latest/querying/functions/"
+      }
+    ],
+    "flow": {
+      "title": "Decimal error count: reset plus extrapolation",
+      "steps": [
+        {
+          "t": "increase() reads 12.6",
+          "d": "An integer counter shows a fractional result across a window with a restart.",
+          "k": "check"
+        },
+        {
+          "t": "Delete the series as corrupted",
+          "d": "A reset is normal; deleting the series discards the history.",
+          "k": "bad"
+        },
+        {
+          "t": "Query raw counter over the hour",
+          "d": "Compare samples on either side of the restart in the range query.",
+          "k": "cmd"
+        },
+        {
+          "t": "Reset adjusted, window extrapolated",
+          "d": "increase() corrects the reset and scales to the full window.",
+          "k": "check"
+        },
+        {
+          "t": "Decimal explained; loss not established",
+          "d": "The non-integer is an estimate; loss needs evidence from raw samples, not the decimal alone.",
+          "k": "ok"
+        }
+      ]
+    }
   }
 ]);
