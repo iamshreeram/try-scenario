@@ -1,0 +1,843 @@
+/* Packet City Lessons (learn.html). Builds on assets/style.css variables; dark is the default theme. */
+
+/* ---------- page and header ---------- */
+
+.lx-page {
+  overflow-x: hidden;
+}
+
+.lx-header {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.lx-header .brand {
+  min-width: 0;
+}
+
+.lx-status-row {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding-bottom: 10px;
+  min-width: 0;
+}
+
+.lx-progress {
+  font-size: 0.9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.lx-status {
+  font-size: 0.85rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+/* ---------- layout ---------- */
+
+.lx-body {
+  display: grid;
+  grid-template-columns: minmax(0, 280px) minmax(0, 1fr);
+  gap: 20px;
+  padding: 20px;
+  max-width: 1200px;
+  margin: 0 auto;
+  align-items: start;
+}
+
+.lx-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  position: sticky;
+  top: 120px;
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.lx-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.lx-main:focus {
+  outline: none;
+}
+
+.lx-modules {
+  flex-wrap: wrap;
+}
+
+.lx-modules .tab {
+  white-space: normal;
+  text-align: left;
+}
+
+.lx-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.lx-toolbar .field,
+.lx-select {
+  min-width: 0;
+}
+
+/* .field.grow sets flex-basis 220px, which in this column toolbar reserved a tall empty gap. */
+.lx-toolbar .field.grow {
+  flex: 0 0 auto;
+}
+
+.lx-select {
+  display: none;
+}
+
+.lx-list-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lx-list-nav h3 {
+  margin-top: 10px;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* The brand word 'eBPF' keeps its case inside the uppercase track heading. */
+.lx-list-nav h3 .lx-track-brand {
+  text-transform: none;
+}
+
+.lx-list-nav ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lx-list-nav button {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lx-list-nav button:hover {
+  background: var(--panel-2);
+  border-color: var(--line);
+}
+
+.lx-list-nav button[aria-current="page"] {
+  background: var(--panel-2);
+  border-color: var(--accent);
+  font-weight: 700;
+}
+
+.lx-list-nav .lx-id {
+  font-family: var(--mono);
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+
+.lx-list-nav .lx-done::after {
+  content: "\2713";
+  color: var(--ok);
+  margin-left: auto;
+  font-weight: 700;
+}
+
+.lx-list-nav .lx-item-title {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+/* ---------- panels, cards, lesson header ---------- */
+
+.lx-panel,
+.lx-card,
+.lx-lesson {
+  min-width: 0;
+}
+
+.lx-lesson {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.lx-lesson-head {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.lx-title {
+  font-size: 1.5rem;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.lx-title:focus {
+  outline: none;
+}
+
+.lx-title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+.lx-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lx-card h3 {
+  font-size: 1.1rem;
+}
+
+.lx-card h4 {
+  font-size: 1rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Use case: heading, title and scenario sit closer together (about 0.5rem). */
+[data-testid="usecase"] {
+  gap: 0.5rem;
+}
+
+.lx-panel {
+  background: var(--bad-bg);
+  border: 1px solid var(--bad);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lx-panel h2 {
+  font-size: 1.05rem;
+}
+
+/* Empty placeholders (e.g. an unset use-case title) must not reserve margin or space. */
+.lx-card h4:empty,
+.lx-card p:empty {
+  display: none;
+}
+
+/* Code never draws a hyphen as a ligature or contextual dash. */
+code,
+pre,
+kbd,
+samp,
+.lx-body code,
+.lx-body pre,
+.lx-body kbd {
+  font-variant-ligatures: none;
+  font-feature-settings: 'liga' 0, 'calt' 0;
+}
+
+.lx-body pre,
+.lx-body kbd,
+code.cmd {
+  overflow-wrap: break-word;
+}
+
+.lx-body-text,
+.lx-scenario,
+.analogy-story,
+.analogy-limits,
+.diagram-alt {
+  overflow-wrap: anywhere;
+}
+
+.lx-note {
+  font-size: 0.85rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.lx-bullets {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.lx-flow {
+  margin: 0;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.lx-flow li::marker {
+  font-weight: 700;
+  color: var(--accent);
+}
+
+/* ---------- chips ---------- */
+
+.lx-lesson-head .chips .chip {
+  color: var(--text);
+}
+
+.chip.lx-chip-level {
+  border-color: var(--accent);
+}
+
+.chip.lx-chip-track {
+  font-family: var(--mono);
+}
+
+/* ---------- analogy (City) ---------- */
+
+.analogy {
+  background: var(--panel-2);
+  border-left: 4px solid var(--accent);
+}
+
+.gloss-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gloss-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--line);
+  font-size: 0.95rem;
+}
+
+.gloss-row:last-child {
+  border-bottom: 0;
+}
+
+.gloss-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  min-width: 0;
+}
+
+.gloss-arrow {
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
+.gloss-hint {
+  font-size: 0.88rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.gloss-real {
+  font-family: var(--mono);
+  font-size: 0.88rem;
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.gloss-city {
+  color: var(--accent);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.analogy-limits {
+  font-size: 0.9rem;
+  color: var(--check);
+  background: var(--check-bg);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+/* ---------- diagram (dg-*) colours: dark default, light override ---------- */
+
+:root {
+  --dg-actor-fill: #1d3557; --dg-actor-stroke: #5b9cff;
+  --dg-core-fill: #2a2d5c; --dg-core-stroke: #8b8cf7;
+  --dg-store-fill: #1e4d3a; --dg-store-stroke: #3fb950;
+  --dg-net-fill: #173f4d; --dg-net-stroke: #39c5cf;
+  --dg-warn-fill: #5c3a16; --dg-warn-stroke: #e3b341;
+  --dg-tool-fill: #3d2a5c; --dg-tool-stroke: #b392f0;
+  --dg-good-fill: #1f4d2c; --dg-good-stroke: #56d364;
+  --dg-text: #f0f6fc;
+  --dg-sub: #c9d4df;
+  --dg-edge: #9aa7b4;
+  --dg-group: #6e7681;
+}
+
+[data-theme="light"] {
+  --dg-actor-fill: #dbeafe; --dg-actor-stroke: #0969da;
+  --dg-core-fill: #e0e7ff; --dg-core-stroke: #4338ca;
+  --dg-store-fill: #dcfce7; --dg-store-stroke: #1a7f37;
+  --dg-net-fill: #cffafe; --dg-net-stroke: #0e7490;
+  --dg-warn-fill: #fef3c7; --dg-warn-stroke: #9a6700;
+  --dg-tool-fill: #f3e8ff; --dg-tool-stroke: #8250df;
+  --dg-good-fill: #d1fae5; --dg-good-stroke: #15803d;
+  --dg-text: #1f2328;
+  --dg-sub: #374151;
+  --dg-edge: #59636e;
+  --dg-group: #8c959f;
+}
+
+.diagram {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  padding: 6px 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  -webkit-overflow-scrolling: touch;
+}
+
+.diagram svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+}
+
+.diagram:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.diagram text {
+  font-family: system-ui, sans-serif;
+}
+
+/* node rects: class dg-<kind> on the rect (or on its group) */
+rect.dg-actor, .dg-actor > rect { fill: var(--dg-actor-fill); stroke: var(--dg-actor-stroke); }
+rect.dg-core, .dg-core > rect { fill: var(--dg-core-fill); stroke: var(--dg-core-stroke); }
+rect.dg-store, .dg-store > rect { fill: var(--dg-store-fill); stroke: var(--dg-store-stroke); }
+rect.dg-net, .dg-net > rect { fill: var(--dg-net-fill); stroke: var(--dg-net-stroke); }
+rect.dg-warn, .dg-warn > rect { fill: var(--dg-warn-fill); stroke: var(--dg-warn-stroke); }
+rect.dg-tool, .dg-tool > rect { fill: var(--dg-tool-fill); stroke: var(--dg-tool-stroke); }
+rect.dg-good, .dg-good > rect { fill: var(--dg-good-fill); stroke: var(--dg-good-stroke); }
+
+rect[class*="dg-"] {
+  stroke-width: 2;
+}
+
+.dg-label {
+  font-size: 13px;
+  font-weight: 600;
+  font-family: system-ui, sans-serif;
+  fill: var(--dg-text);
+}
+
+.dg-sub {
+  font-size: 11px;
+  font-weight: 400;
+  font-family: system-ui, sans-serif;
+  fill: var(--dg-sub);
+}
+
+.dg-edge {
+  fill: none;
+  stroke: var(--dg-edge);
+  stroke-width: 1.5;
+}
+
+.dg-edge.dg-dashed,
+.dg-edge[stroke-dasharray] {
+  stroke-dasharray: 6 4;
+}
+
+.dg-arrow {
+  fill: var(--dg-edge);
+}
+
+.dg-edge-label {
+  font-size: 11px;
+  font-family: system-ui, sans-serif;
+  fill: var(--dg-text);
+}
+
+.dg-label-bg {
+  fill: var(--bg);
+  stroke: none;
+}
+
+.dg-group {
+  fill: none;
+  stroke: var(--dg-group);
+  stroke-dasharray: 4 3;
+  stroke-width: 1;
+}
+
+.dg-group-label {
+  font-size: 11px;
+  font-family: system-ui, sans-serif;
+  fill: var(--muted);
+}
+
+/* ---------- use case steps, commands and badges ---------- */
+
+.lx-steps {
+  margin: 0;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.lx-steps > li {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.lx-steps p + p {
+  margin-top: 4px;
+}
+
+/* Real monospace stack and a small tracking so two consecutive hyphens (--) keep a visible gap. Copy text is unchanged. */
+code.cmd,
+pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  letter-spacing: 0.02em;
+}
+
+code.cmd {
+  display: block;
+  max-width: 100%;
+  padding: 8px 10px;
+  margin: 6px 0;
+  border-radius: 8px;
+  background: var(--cmd-bg);
+  color: var(--text);
+  font-size: 0.88rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  border-left: 3px solid var(--cmd);
+}
+
+.badge-root,
+.badge-state,
+.badge-trace,
+.badge-illustrative {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.4;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  margin: 2px 4px 2px 0;
+  vertical-align: middle;
+  white-space: normal;
+}
+
+.badge-root {
+  color: var(--bad);
+  background: var(--bad-bg);
+}
+
+.badge-state {
+  color: var(--check);
+  background: var(--check-bg);
+}
+
+.badge-trace {
+  color: var(--cmd);
+  background: var(--cmd-bg);
+}
+
+.badge-illustrative {
+  color: var(--muted);
+  background: var(--panel-2);
+}
+
+/* Light theme: warning and caution text reaches WCAG AA 4.5:1 on the tinted background (dark theme unchanged). */
+[data-theme="light"] .analogy-limits,
+[data-theme="light"] .cmd-caution {
+  color: #7a5200;
+}
+
+[data-theme="light"] .badge-root {
+  color: #a40e26;
+}
+
+[data-theme="light"] .badge-trace {
+  color: #6e3fc4;
+}
+
+.cmd-caution {
+  font-size: 0.9rem;
+  color: var(--check);
+  background: var(--check-bg);
+  border-radius: 8px;
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+}
+
+.cmd-bound {
+  font-size: 0.88rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.cmd-expect {
+  font-size: 0.9rem;
+  color: var(--ok);
+  overflow-wrap: anywhere;
+}
+
+.lx-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.lx-table {
+  width: 100%;
+  min-width: 480px;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.lx-table th,
+.lx-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.lx-table th {
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.lx-table code {
+  font-size: 0.85rem;
+}
+
+/* Priv (3rd column) and Effect (4th column) never split mid-word; the table scrolls in .lx-table-wrap instead. */
+.lx-table th:nth-child(3),
+.lx-table td:nth-child(3),
+.lx-table th:nth-child(4),
+.lx-table td:nth-child(4) {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.lx-table th:nth-child(3),
+.lx-table td:nth-child(3) {
+  min-width: 4.5rem;
+}
+
+.lx-table th:nth-child(4),
+.lx-table td:nth-child(4) {
+  min-width: 6rem;
+}
+
+.lx-details {
+  font-size: 0.95rem;
+}
+
+.lx-details summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.lx-details summary:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.practice-quiz,
+.lx-card a,
+.lx-note a {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.lx-card a:focus-visible,
+.practice-quiz:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* ---------- navigation, done state, focus ---------- */
+
+.lx-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 4px;
+}
+
+.lx-nav .btn {
+  white-space: normal;
+  text-align: center;
+}
+
+.lx-nav .btn[aria-pressed="true"] {
+  color: var(--ok);
+  border-color: var(--ok);
+  background: var(--ok-bg);
+}
+
+.lx-list-nav button:focus-visible,
+.lx-body .tab:focus-visible,
+.lx-body .field input:focus-visible,
+.lx-body select:focus-visible,
+.lx-nav .btn:focus-visible,
+.lx-header .btn:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.lx-header .btn {
+  white-space: normal;
+}
+
+.site-footer {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 20px 28px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.lx-body .field span {
+  overflow-wrap: anywhere;
+}
+
+/* ---------- narrow screens (<=700px): single column, select replaces list ---------- */
+
+@media (max-width: 700px) {
+  .lx-header {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .header-actions {
+    justify-content: flex-start;
+  }
+
+  .lx-body {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px;
+    gap: 14px;
+  }
+
+  .lx-side {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .lx-list-nav {
+    display: none;
+  }
+
+  .lx-select {
+    display: flex;
+  }
+
+  .lx-card {
+    padding: 14px;
+  }
+
+  .gloss-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .lx-table-wrap {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 360px) {
+  .lx-title {
+    font-size: 1.3rem;
+  }
+}
+
+/* ---------- small screens: keep diagram text legible by scrolling inside the diagram box ---------- */
+@media (max-width: 700px) {
+  .diagram {
+    overflow-x: auto;
+  }
+
+  .diagram svg {
+    min-width: 640px;
+    max-width: none;
+  }
+
+  .diagram::after {
+    content: 'Scroll sideways to see the whole diagram';
+    display: block;
+    padding: 4px 8px 0;
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+}

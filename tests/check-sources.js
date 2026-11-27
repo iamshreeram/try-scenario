@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// Manual source-link checker for question data. Usage: node tests/check-sources.js
+// Manual source-link checker. Usage: node tests/check-sources.js [--lessons]
+//   default: checks source urls of every question in data/*.js.
+//   --lessons: checks source urls of every lesson in lessons/*.js (window.SRE_LESSONS) and nothing from data/.
+//   Fails (exit 1) when no lesson data or no lesson urls are found.
 //
 // SCOPE: this proves REACHABILITY only. It does not prove RELEVANCE: a soft-404, a login wall or an
 // unrelated page that answers 200 passes by design. Relevance is a research-step judgement.
@@ -13,6 +16,7 @@ const path = require('path');
 const vm = require('vm');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
+const LESSONS_DIR = path.join(__dirname, '..', 'lessons');
 const DEFAULT_TIMEOUT_MS = 10000;
 const DEFAULT_MAX_REDIRECTS = 5;
 const CONCURRENCY = 4;
@@ -94,20 +98,42 @@ function loadQuestions(dataDir) {
   return questions;
 }
 
-// Checks every unique source url in data/ with at most CONCURRENCY requests in flight.
-// opts: { dataDir, fetchImpl, timeoutMs, maxRedirects, log }.
+// Loads every lessons/*.js in a sandbox and returns the lessons (window.SRE_LESSONS) in file order.
+function loadLessons(lessonsDir) {
+  const files = fs.readdirSync(lessonsDir).filter((f) => f.endsWith('.js')).sort();
+  const lessons = [];
+  for (const f of files) {
+    const sandbox = { window: {} };
+    vm.runInNewContext(fs.readFileSync(path.join(lessonsDir, f), 'utf8'), sandbox, { timeout: 2000 });
+    for (const l of sandbox.window.SRE_LESSONS || []) lessons.push(l);
+  }
+  return lessons;
+}
+
+// Checks every unique source url with at most CONCURRENCY requests in flight.
+// Default: question sources from data/. opts.lessons: lesson sources from lessons/ only.
+// opts: { lessons, dataDir, lessonsDir, fetchImpl, timeoutMs, maxRedirects, log }.
+// Throws (rejects) in lessons mode when no lesson data or no lesson urls are found.
 async function runAll(opts = {}) {
-  const dataDir = opts.dataDir || DATA_DIR;
   const log = opts.log || console.log;
+  let items;
+  if (opts.lessons) {
+    const lessonsDir = opts.lessonsDir || LESSONS_DIR;
+    items = loadLessons(lessonsDir);
+    if (items.length === 0) throw new Error(`no lesson data found in ${lessonsDir}`);
+  } else {
+    items = loadQuestions(opts.dataDir || DATA_DIR);
+  }
   const byUrl = new Map();
-  for (const q of loadQuestions(dataDir)) {
-    for (const s of Array.isArray(q.sources) ? q.sources : []) {
+  for (const item of items) {
+    for (const s of Array.isArray(item.sources) ? item.sources : []) {
       if (!s || typeof s.url !== 'string') continue;
       if (!byUrl.has(s.url)) byUrl.set(s.url, { url: s.url, ids: [] });
-      byUrl.get(s.url).ids.push(q.id);
+      byUrl.get(s.url).ids.push(item.id);
     }
   }
   const entries = [...byUrl.values()];
+  if (opts.lessons && entries.length === 0) throw new Error('no lesson source urls found');
   const results = new Array(entries.length);
   let next = 0;
   async function worker() {
@@ -127,10 +153,22 @@ async function runAll(opts = {}) {
   return { total: results.length, ok: results.length - failed, failed, results };
 }
 
+// CLI entry. argv: [] (questions) or ['--lessons']. Returns the exit code; never throws.
+async function main(argv = [], opts = {}) {
+  const errLog = opts.errLog || console.error;
+  try {
+    const summary = await runAll(Object.assign({}, opts, { lessons: argv.includes('--lessons') }));
+    return summary.failed ? 1 : 0;
+  } catch (e) {
+    errLog(`check-sources: ${e && e.message}`);
+    return 1;
+  }
+}
+
 if (require.main === module) {
-  runAll().then((summary) => {
-    process.exitCode = summary.failed ? 1 : 0;
+  main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
   });
 }
 
-module.exports = { checkUrl, runAll };
+module.exports = { checkUrl, runAll, main };

@@ -7,6 +7,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
 
 const MODULE = path.join(__dirname, 'check-sources.js');
 const checker = () => require(MODULE);
@@ -144,4 +146,77 @@ test('malformed url fails without throwing', async () => {
     assert.strictEqual(r.ok, false, `ok for ${JSON.stringify(bad)}`);
     assert.ok(r.reason, `reason for ${JSON.stringify(bad)}`);
   }
+});
+
+// --- --lessons mode (fixture dirs in tmp; fake fetch; no network) ---
+
+function fixtureDir(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-sources-'));
+  for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), body);
+  return dir;
+}
+
+const QUESTION_FILE = "window.SRE_Q = window.SRE_Q || [];\nwindow.SRE_Q.push({ id: 'Q1', sources: [{ url: 'https://question.example/q1' }] });\n";
+const LESSON_FILE = "window.SRE_LESSONS = window.SRE_LESSONS || [];\nwindow.SRE_LESSONS.push(\n  { id: 'L1', sources: [{ url: 'https://lesson.example/l1' }, { url: 'https://shared.example/x' }] },\n  { id: 'L2', sources: [{ url: 'https://shared.example/x' }] }\n);\n";
+
+test('default mode checks question source urls and not lesson urls', async () => {
+  const dataDir = fixtureDir({ 'a.js': QUESTION_FILE });
+  const lessonsDir = fixtureDir({ 'a.js': LESSON_FILE });
+  const { fetchImpl, calls } = fakeFetch(() => resp(200));
+  const s = await checker().runAll({ dataDir, lessonsDir, fetchImpl, log: () => {} });
+  assert.deepStrictEqual(calls.map((c) => c.url), ['https://question.example/q1']);
+  assert.strictEqual(s.total, 1);
+});
+
+test('--lessons checks lesson source urls only, labelled with lesson ids', async () => {
+  const dataDir = fixtureDir({ 'a.js': QUESTION_FILE });
+  const lessonsDir = fixtureDir({ 'a.js': LESSON_FILE });
+  const { fetchImpl, calls } = fakeFetch(() => resp(200));
+  const lines = [];
+  const s = await checker().runAll({ lessons: true, dataDir, lessonsDir, fetchImpl, log: (l) => lines.push(l) });
+  const urls = calls.map((c) => c.url).sort();
+  assert.deepStrictEqual(urls, ['https://lesson.example/l1', 'https://shared.example/x']);
+  assert.ok(!urls.includes('https://question.example/q1'), 'question url must not be checked in --lessons mode');
+  assert.strictEqual(s.total, 2);
+  assert.ok(lines.some((l) => l.includes('https://shared.example/x (L1, L2)')), lines.join('\n'));
+  assert.ok(lines.includes('checked 2 url(s): 2 ok, 0 failed'), lines.join('\n'));
+});
+
+test('--lessons summary counts failures and main() exits 1', async () => {
+  const lessonsDir = fixtureDir({ 'a.js': LESSON_FILE });
+  const { fetchImpl } = fakeFetch(() => resp(404));
+  const lines = [];
+  const code = await checker().main(['--lessons'], { lessonsDir, fetchImpl, log: (l) => lines.push(l), errLog: () => {} });
+  assert.strictEqual(code, 1);
+  assert.ok(lines.includes('checked 2 url(s): 0 ok, 2 failed'), lines.join('\n'));
+});
+
+test('--lessons with no lesson data fails clearly (runAll rejects, main exits 1)', async () => {
+  const lessonsDir = fixtureDir({ 'a.js': "window.OTHER = [1];\n" });
+  const dataDir = fixtureDir({ 'a.js': QUESTION_FILE });
+  const { fetchImpl, calls } = fakeFetch(() => resp(200));
+  await assert.rejects(checker().runAll({ lessons: true, lessonsDir, dataDir, fetchImpl, log: () => {} }), /no lesson data found/);
+  const errs = [];
+  const code = await checker().main(['--lessons'], { lessonsDir, dataDir, fetchImpl, log: () => {}, errLog: (m) => errs.push(m) });
+  assert.strictEqual(code, 1);
+  assert.ok(errs.join('\n').includes('no lesson data found'));
+  assert.strictEqual(calls.length, 0, 'nothing may be requested when no lesson data is found');
+});
+
+test('--lessons with lessons but zero source urls fails (exit 1)', async () => {
+  const lessonsDir = fixtureDir({ 'a.js': "window.SRE_LESSONS = [{ id: 'L9', sources: [] }];\n" });
+  const { fetchImpl, calls } = fakeFetch(() => resp(200));
+  const errs = [];
+  const code = await checker().main(['--lessons'], { lessonsDir, fetchImpl, log: () => {}, errLog: (m) => errs.push(m) });
+  assert.strictEqual(code, 1);
+  assert.ok(errs.join('\n').includes('no lesson source urls found'));
+  assert.strictEqual(calls.length, 0);
+});
+
+test('main() without --lessons keeps the question mode path', async () => {
+  const dataDir = fixtureDir({ 'a.js': QUESTION_FILE });
+  const { fetchImpl, calls } = fakeFetch(() => resp(200));
+  const code = await checker().main([], { dataDir, fetchImpl, log: () => {}, errLog: () => {} });
+  assert.strictEqual(code, 0);
+  assert.deepStrictEqual(calls.map((c) => c.url), ['https://question.example/q1']);
 });

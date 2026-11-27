@@ -655,3 +655,12 @@ RULE: a new or edited question needs an independent technical review
 Never weaken, delete or work around a test to make a question pass.
 Never commit node_modules/, package-lock.json or local agent state folders.
 ```
+
+## Lessons module
+
+- Entry points: `learn.html` (static page, no dependencies), `assets/learn.js` (UI controller), `assets/learn.css` (styles), `assets/diagram.js` (SVG renderer for lesson diagrams).
+- Content: `lessons/*.js` holds 38 lessons grouped by module and track (glossary.js, ids.js, start-linux-storage.js, net-k8s.js, ebpf.js, mesh-sre-agentic.js, wild.js). `lessons/templates.md` is the authoring template.
+- Public evidence: `lessons/wild-ledger.md` is the public-source ledger for WD01-WD04. Sources are public pages only; company statements are style notes, not interview provenance.
+- Safety rule: commands are read-only by default. Root, changes-state and trace commands need a caution; trace commands need a bound and an overhead/sensitive-data caution.
+- Validators: `node tests/lessons-validate.js --expect 38` (schema, command rules, diagram specs, ledger ids). `node tests/lessons-preview.js --out /tmp/lessons-preview.html` (static preview). `node tests/check-sources.js --lessons` (manual link check, network, not run by node --test).
+- Lesson tests live in `tests/lessons*.test.js` and `tests/lessons.test.js`; run with `node --test tests/*.test.js`.

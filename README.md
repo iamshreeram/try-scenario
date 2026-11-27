@@ -112,14 +112,35 @@ node --test tests/*.test.js
    folder to `/ (root)`, and save.
 4. The site is served at `https://<user>.github.io/<repo>/`. No build step is needed.
 
+## Lessons (learn.html)
+
+A static, dependency-free lesson module: 38 short lessons in Linux, storage, networking, Kubernetes, SRE, eBPF, mesh and agentic AI, plus public-company practice notes (WD01-WD04). Open `learn.html` in a browser; it has no build step.
+
+- Each lesson uses the Packet City analogy: a server is a city, the kernel is City Hall, processes are businesses.
+- Commands are read-only by default. Any root, state-changing or tracing command is labelled and has a caution.
+- The WD lessons use public pages only. Company statements are style notes, not interview provenance.
+
+Run the checks from the repository root:
+
+```sh
+node tests/lessons-validate.js --expect 38
+node tests/lessons-preview.js --out /tmp/lessons-preview.html
+node tests/check-sources.js --lessons
+```
+
 ## Layout
 
 ```
 CONTEXT.md        hand-off document: scope, schema, gates and decisions
 index.html        page shell and script order
+learn.html        lessons page (static, no dependencies)
 assets/style.css  styles (CSS variables, light and dark themes)
 assets/logic.js   pure logic (filter, shuffle, grade, summarize, progress normalisation)
 assets/app.js     UI controller (renders the question card, diagram, filters, shortcuts)
+assets/learn.js   lessons UI controller
+assets/learn.css  lessons styles
+assets/diagram.js SVG diagram renderer for lessons
 data/*.js         question banks
-tests/            logic and UI tests, data validator, acceptance and balance gates, manual source checker
+lessons/*.js      lesson data (glossary, ids, groups by module), plus wild-ledger.md
+tests/            logic and UI tests, data and lesson validators, acceptance and balance gates, manual source checker
 ```

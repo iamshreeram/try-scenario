@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Packet City lessons: Linux, storage, networking, Kubernetes, Istio, SRE practice, agentic AI, public company SRE practice, and an eBPF and tracing lab.">
+<title>Packet City Lessons</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/learn.css">
+</head>
+<body class="lx-page">
+<a class="skip-link" href="#lesson-title">Skip to lesson</a>
+
+<header class="site-header lx-header">
+  <div class="brand">
+    <h1>Packet City Lessons</h1>
+    <p class="tagline">Visual, simple lessons built on one city analogy</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn ghost" data-testid="back-link" href="index.html">Practice quiz</a>
+    <button type="button" class="btn ghost" data-testid="theme-toggle">
+      <span id="theme-label">Light mode</span>
+    </button>
+  </div>
+  <div class="lx-status-row">
+    <span class="lx-progress" data-testid="progress">0 / 38 done</span>
+    <p class="lx-status" role="status" aria-live="polite" data-testid="status"></p>
+  </div>
+</header>
+
+<div class="lx-body">
+  <aside class="lx-side" aria-label="Lesson picker">
+    <div class="tabs lx-modules" role="group" aria-label="Module">
+      <button type="button" class="tab" data-testid="module-core" aria-pressed="true">Core Lessons</button>
+      <button type="button" class="tab" data-testid="module-ebpf" aria-pressed="false">eBPF and Tracing Lab</button>
+    </div>
+    <div class="lx-toolbar">
+      <label class="field grow">
+        <span>Search lessons</span>
+        <input type="search" data-testid="search" placeholder="Title, tag, track or id" autocomplete="off">
+      </label>
+      <label class="field lx-select">
+        <span>Lesson</span>
+        <select data-testid="lesson-select"></select>
+      </label>
+    </div>
+    <nav class="lx-list-nav" aria-label="Lessons" data-testid="lesson-list"></nav>
+  </aside>
+
+  <main id="main" class="lx-main" tabindex="-1">
+    <section class="lx-panel" data-testid="load-error" role="alert" hidden>
+      <h2>Lessons could not be loaded</h2>
+      <p>The lesson data or glossary did not load. Reload the page. If it still fails, use the practice quiz instead.</p>
+    </section>
+
+    <section class="lx-panel" data-testid="lesson-error" role="alert" hidden>
+      <h2>This lesson could not be shown</h2>
+      <p>An error stopped this lesson from rendering. Other lessons in the list still work.</p>
+    </section>
+
+    <article class="lx-lesson" data-testid="lesson">
+      <div class="lx-lesson-head">
+        <div class="chips" data-testid="chips"></div>
+        <h2 class="lx-title" id="lesson-title" tabindex="-1" data-testid="lesson-title"></h2>
+      </div>
+
+      <section class="lx-card" data-testid="analogy" aria-labelledby="h-analogy">
+        <h3 id="h-analogy">City analogy</h3>
+        <div class="gloss-rows"></div>
+        <p class="analogy-story"></p>
+        <p class="analogy-limits"></p>
+      </section>
+
+      <section class="lx-card" data-testid="big-idea" aria-labelledby="h-big">
+        <h3 id="h-big">Big idea</h3>
+        <div class="lx-body-text"></div>
+      </section>
+
+      <section class="lx-card" aria-labelledby="h-diagram">
+        <h3 id="h-diagram">Diagram</h3>
+        <div class="diagram" data-testid="diagram" role="region" tabindex="0" aria-label="Diagram, scrollable"></div>
+        <details class="lx-details" data-testid="diagram-text">
+          <summary>Text version</summary>
+          <p class="diagram-alt"></p>
+        </details>
+      </section>
+
+      <section class="lx-card" data-testid="flow" aria-labelledby="h-flow">
+        <h3 id="h-flow">Flow</h3>
+        <ol class="lx-flow"></ol>
+      </section>
+
+      <section class="lx-card" data-testid="usecase" aria-labelledby="h-usecase">
+        <h3 id="h-usecase">Use case</h3>
+        <h4 class="lx-usecase-title"></h4>
+        <p class="lx-scenario"></p>
+        <ol class="lx-steps"></ol>
+      </section>
+
+      <section class="lx-card" data-testid="commands" hidden aria-labelledby="h-commands">
+        <h3 id="h-commands">Commands</h3>
+        <div class="lx-table-wrap">
+          <table class="lx-table">
+            <thead>
+              <tr><th scope="col">Command</th><th scope="col">What it does</th><th scope="col">Priv</th><th scope="col">Effect</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="lx-card" data-testid="pitfalls" aria-labelledby="h-pitfalls">
+        <h3 id="h-pitfalls">Pitfalls</h3>
+        <ul class="lx-bullets"></ul>
+      </section>
+
+      <section class="lx-card" data-testid="recap" aria-labelledby="h-recap">
+        <h3 id="h-recap">Recap</h3>
+        <ul class="lx-bullets"></ul>
+      </section>
+
+      <section class="lx-card" data-testid="practice" hidden aria-labelledby="h-practice">
+        <h3 id="h-practice">Practice questions</h3>
+        <ul class="lx-bullets"></ul>
+        <p><a class="practice-quiz" href="index.html">Open quiz</a></p>
+      </section>
+
+      <section class="lx-card" data-testid="facts" hidden aria-labelledby="h-facts">
+        <h3 id="h-facts">Facts from public sources</h3>
+        <ul class="lx-bullets"></ul>
+      </section>
+
+      <p class="lx-note" data-testid="disclaimer" hidden></p>
+
+      <section class="lx-card" data-testid="sources" aria-labelledby="h-sources">
+        <h3 id="h-sources">Sources</h3>
+        <ul class="lx-bullets"></ul>
+      </section>
+
+      <nav class="lx-nav" aria-label="Lesson navigation">
+        <button type="button" class="btn" data-testid="prev">Previous lesson</button>
+        <button type="button" class="btn" data-testid="done-toggle" aria-pressed="false">Mark as done</button>
+        <button type="button" class="btn primary" data-testid="next">Next lesson</button>
+      </nav>
+    </article>
+  </main>
+</div>
+
+<footer class="site-footer">
+  <p>Educational content, use at your own risk. Lessons are original; company sections use public sources only and are not insider information or interview content.</p>
+</footer>
+
+<script src="assets/diagram.js"></script>
+<script src="lessons/glossary.js"></script>
+<script src="lessons/ids.js"></script>
+<script src="data/linux.js"></script>
+<script src="data/k8s.js"></script>
+<script src="data/network.js"></script>
+<script src="data/sre.js"></script>
+<script src="data/scale.js"></script>
+<script src="data/observability.js"></script>
+<script src="data/agentic.js"></script>
+<script src="lessons/start-linux-storage.js"></script>
+<script src="lessons/net-k8s.js"></script>
+<script src="lessons/mesh-sre-agentic.js"></script>
+<script src="lessons/wild.js"></script>
+<script src="lessons/ebpf.js"></script>
+<script src="assets/learn.js"></script>
+</body>
+</html>
