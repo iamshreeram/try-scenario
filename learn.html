@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Packet City lessons: Linux, storage, networking, Kubernetes, Istio, SRE practice, agentic AI, public company SRE practice, and an eBPF and tracing lab.">
+<meta name="description" content="Packet City lessons: Linux, storage, networking and TLS, Kubernetes, Istio, SRE practice, agentic AI, systems deep dive, distributed systems, public company SRE practice, and an eBPF and tracing lab.">
 <title>Packet City Lessons</title>
 <link rel="stylesheet" href="assets/style.css">
 <link rel="stylesheet" href="assets/learn.css">
@@ -24,13 +24,14 @@
   </div>
   <div class="lx-status-row">
     <span class="lx-progress" data-testid="progress">0 / 38 done</span>
+    <span class="lx-progress" data-testid="quiz-progress">0 / 0 quizzes passed</span>
     <p class="lx-status" role="status" aria-live="polite" data-testid="status"></p>
   </div>
 </header>
 
 <div class="lx-body">
   <aside class="lx-side" aria-label="Lesson picker">
-    <div class="tabs lx-modules" role="group" aria-label="Module">
+    <div class="tabs lx-modules" role="group" aria-label="Module" data-testid="modules">
       <button type="button" class="tab" data-testid="module-core" aria-pressed="true">Core Lessons</button>
       <button type="button" class="tab" data-testid="module-ebpf" aria-pressed="false">eBPF and Tracing Lab</button>
     </div>
@@ -43,6 +44,10 @@
         <span>Lesson</span>
         <select data-testid="lesson-select"></select>
       </label>
+    </div>
+    <div class="lx-exam-side">
+      <button type="button" class="btn" data-testid="exam-start">Take the exam</button>
+      <p class="lx-exam-best" data-testid="best-score">No exam taken yet</p>
     </div>
     <nav class="lx-list-nav" aria-label="Lessons" data-testid="lesson-list"></nav>
   </aside>
@@ -71,6 +76,8 @@
         <p class="analogy-limits"></p>
       </section>
 
+      <div class="lx-slot" data-slot="hook"></div>
+
       <section class="lx-card" data-testid="big-idea" aria-labelledby="h-big">
         <h3 id="h-big">Big idea</h3>
         <div class="lx-body-text"></div>
@@ -84,6 +91,8 @@
           <p class="diagram-alt"></p>
         </details>
       </section>
+
+      <div class="lx-slot" data-slot="diagram2"></div>
 
       <section class="lx-card" data-testid="flow" aria-labelledby="h-flow">
         <h3 id="h-flow">Flow</h3>
@@ -118,6 +127,8 @@
         <h3 id="h-recap">Recap</h3>
         <ul class="lx-bullets"></ul>
       </section>
+
+      <div class="lx-slot" data-slot="check"></div>
 
       <section class="lx-card" data-testid="practice" hidden aria-labelledby="h-practice">
         <h3 id="h-practice">Practice questions</h3>
@@ -165,6 +176,15 @@
 <script src="lessons/mesh-sre-agentic.js"></script>
 <script src="lessons/wild.js"></script>
 <script src="lessons/ebpf.js"></script>
+<script src="lessons/ebpf2.js"></script>
+<script src="lessons/sys-a.js"></script>
+<script src="lessons/sys-b.js"></script>
+<script src="lessons/net-a.js"></script>
+<script src="lessons/net-b.js"></script>
+<script src="lessons/net-c.js"></script>
+<script src="lessons/dist-a.js"></script>
+<script src="lessons/dist-b.js"></script>
+<script src="lessons/dist-c.js"></script>
 <script src="assets/learn.js"></script>
 </body>
 </html>

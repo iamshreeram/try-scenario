@@ -277,16 +277,18 @@ function main() {
   }
 
   const samples = builtinSamples().map((s) => ({ ...s, builtin: true }));
-  const lessonItems = loadLessons()
-    .filter((l) => l && l.diagram && typeof l.diagram === 'object')
-    .map((l) => ({
-      name: `lesson ${l.id || '?'}`,
-      title: l.diagram.title,
-      alt: l.diagram.alt,
-      spec: l.diagram.spec,
-      builtin: false,
-    }));
-  const items = [...samples, ...lessonItems];
+  const lessonItems = [];
+  const diagram2Items = [];
+  loadLessons().forEach((l) => {
+    if (l && l.diagram && typeof l.diagram === 'object') {
+      lessonItems.push({ name: `lesson ${l.id || '?'}`, title: l.diagram.title, alt: l.diagram.alt, spec: l.diagram.spec, builtin: false });
+    }
+    if (l && l.diagram2 && typeof l.diagram2 === 'object') {
+      diagram2Items.push({ name: `lesson ${l.id || '?'} (when it breaks)`, title: l.diagram2.title, alt: l.diagram2.alt, spec: l.diagram2.spec, builtin: false });
+    }
+  });
+  console.log(`diagram2 figures: ${diagram2Items.length}`);
+  const items = [...samples, ...lessonItems, ...diagram2Items];
 
   // Validate once per item and print results next to each diagram name.
   const checks = new Map();

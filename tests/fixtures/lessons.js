@@ -2,6 +2,7 @@
 const valid = () => ({
   id: 'LX01', module: 'core', track: 'linux', order: 1,
   title: 'Businesses and the service counter', level: 'starter', minutes: 6,
+  hook: 'A service feels slow at 3 a.m. and the pager asks why. Where do you look first?',
   analogy: {
     uses: ['machine', 'kernel', 'process', 'syscall'],
     story: 'Every computer is a city. City Hall is the kernel. Each business is a process, and a business may only ask City Hall for things at the service counter.',
@@ -45,6 +46,54 @@ const valid = () => ({
   recap: ['Kernel is the only door to hardware.', 'System calls are the service counter.', 'A process is a business with its own permit.'],
   practice: [],
   sources: [{ title: 'Linux man-pages: syscalls(2)', url: 'https://man7.org/linux/man-pages/man2/syscalls.2.html' }],
+  check: [
+    {
+      q: 'A service feels slow and most of its time goes into system calls. What is a sensible first look?',
+      options: [
+        'Reboot the server right away to clear the queue.',
+        'List the system calls and file descriptors of the process with read-only commands.',
+        'Delete the log directory to free space and retry.',
+        'Replace the disk controller before checking anything else.'
+      ],
+      answer: 1,
+      why: 'A read-only listing shows what the process asks City Hall for without changing anything. The other options change state or skip the evidence.'
+    },
+    {
+      q: 'A log shows a permission error on a file that exists and has free space. Which reading is most defensible?',
+      options: [
+        'The disk is full and must be expanded.',
+        'The network dropped the packet on the way.',
+        'The process crashed and was restarted by the kernel.',
+        'City Hall refused the request because the permit for that file does not allow it.'
+      ],
+      answer: 3,
+      why: 'A permission error is returned by the kernel, so the request reached City Hall and was refused. It is not a disk-space or network fault.'
+    },
+    {
+      q: 'You want to size a worker pool on a 4 core server. Which command gives the core count without changing anything?',
+      options: [
+        'nproc',
+        'rm -rf the pool directory',
+        'Reboot the server to refresh the count',
+        'Guess eight workers for every machine'
+      ],
+      answer: 0,
+      why: 'nproc prints the cores visible to the process and changes nothing. The other options are destructive or unrelated to counting cores.'
+    }
+  ],
+  diagram2: {
+    title: 'The counter queue is full',
+    alt: 'Three boxes left to right: a process, a system call counter marked as a warning because its queue is full, and the kernel. The request waits at the counter and never reaches City Hall.',
+    spec: {
+      w: 640, h: 200,
+      nodes: [
+        { id: 'p', x: 20, y: 70, w: 150, h: 56, label: 'Process', sub: 'a business', kind: 'actor' },
+        { id: 's', x: 245, y: 70, w: 150, h: 56, label: 'Queue full', sub: 'service counter', kind: 'warn' },
+        { id: 'k', x: 470, y: 70, w: 150, h: 56, label: 'Kernel', sub: 'City Hall', kind: 'core' }
+      ],
+      edges: [{ from: 'p', to: 's', label: 'asks' }, { from: 's', to: 'k', label: 'stuck' }]
+    }
+  },
   tags: ['process', 'syscall']
 });
 

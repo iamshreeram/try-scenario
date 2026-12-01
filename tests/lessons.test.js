@@ -507,23 +507,23 @@ test('UI prev and next follow module order and are disabled at the ends', () => 
 });
 test('UI done toggle persists to sre-learn-done and updates progress', () => {
   const t = loadLearn();
-  assert.match(t.$('progress').textContent, /^0\s*\/\s*38\s+done$/);
+  assert.match(t.$('progress').textContent, new RegExp(`^0\\s*\\/\\s*${t.window.SRE_LESSONS.length}\\s+done$`));
   t.$('done-toggle').click();
   assert.strictEqual(t.$('done-toggle').getAttribute('aria-pressed'), 'true');
   assert.deepStrictEqual(JSON.parse(t.window.localStorage.getItem('sre-learn-done')), ['ST01']);
-  assert.match(t.$('progress').textContent, /^1\s*\/\s*38\s+done$/);
+  assert.match(t.$('progress').textContent, new RegExp(`^1\\s*\\/\\s*${t.window.SRE_LESSONS.length}\\s+done$`));
   const again = loadLearn({ storage: { 'sre-learn-done': JSON.stringify(['ST01']) } });
-  assert.match(again.$('progress').textContent, /^1\s*\/\s*38\s+done$/);
+  assert.match(again.$('progress').textContent, new RegExp(`^1\\s*\\/\\s*${again.window.SRE_LESSONS.length}\\s+done$`));
   assert.strictEqual(again.$('done-toggle').getAttribute('aria-pressed'), 'true');
 });
 test('UI throwing localStorage getter and setter do not break rendering or progress', () => {
   const denied = loadLearn({ storageMode: 'deny' });
   assert.strictEqual(denied.$('lesson-title').textContent, TITLE.ST01);
-  assert.match(denied.$('progress').textContent, /^0\s*\/\s*38/);
+  assert.match(denied.$('progress').textContent, new RegExp(`^0\\s*\\/\\s*${denied.window.SRE_LESSONS.length}`));
   assert.deepStrictEqual(denied.errors, []);
   const fake = loadLearn({ storageMode: 'fake' });
   fake.$('done-toggle').click();
-  assert.match(fake.$('progress').textContent, /^1\s*\/\s*38/, 'in-memory fallback should count the toggle');
+  assert.match(fake.$('progress').textContent, new RegExp(`^1\\s*\\/\\s*${fake.window.SRE_LESSONS.length}`), 'in-memory fallback should count the toggle');
   assert.deepStrictEqual(fake.errors, []);
 });
 test('UI malformed stored done values still render with correct progress', () => {
@@ -535,7 +535,7 @@ test('UI malformed stored done values still render with correct progress', () =>
   for (const [raw, expected] of cases) {
     const t = loadLearn({ storage: { 'sre-learn-done': raw } });
     assert.strictEqual(t.$('lesson-title').textContent, TITLE.ST01, `title for ${raw}`);
-    assert.match(t.$('progress').textContent, new RegExp(`^${expected}\\s*/\\s*38`), `progress for ${raw}`);
+    assert.match(t.$('progress').textContent, new RegExp(`^${expected}\\s*/\\s*${t.window.SRE_LESSONS.length}`), `progress for ${raw}`);
     assert.deepStrictEqual(t.errors, [], `errors for ${raw}`);
   }
 });

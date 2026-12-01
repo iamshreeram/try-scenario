@@ -3,7 +3,14 @@
 (function () {
   var DONE_KEY = 'sre-learn-done';
   var THEME_KEY = 'sre-mcq-theme';
-  var MODULE_BUTTONS = [['core', 'module-core'], ['ebpf', 'module-ebpf']];
+  var CHECK_KEY = 'sre-learn-checks';
+  var EXAM_KEY = 'sre-learn-exams';
+  var EXAM_MODULES = ['core', 'ebpf', 'sys', 'netx', 'dist'];
+  var CHECK_MAX = 3;
+  var PASS_AT = 2;
+  var EXAM_MAX = 10;
+  var store = { checks: null, exams: null };
+  var EXAM_PER_LESSON = 2;
   var TRACK_LABELS = {
     start: 'Start', linux: 'Linux', storage: 'Storage', net: 'Networking and TCP',
     k8s: 'Kubernetes', mesh: 'Istio', sre: 'SRE practice', agentic: 'Agentic AI',
@@ -17,7 +24,8 @@
   var TRACK_ORDER = [];
   var STATE = {
     order: [], byId: {}, known: {}, total: 0, glossary: null,
-    mod: 'core', id: null, query: '', buttons: {}, groups: []
+    mod: 'core', id: null, query: '', buttons: {}, groups: [], modButtons: {},
+    exam: null, slot: null, attempt: 0
   };
 
   /* ---------- small helpers ---------- */
@@ -73,6 +81,100 @@
   function storeSet(key, value) {
     memory[key] = value;
     try { win.localStorage.setItem(key, value); } catch (err) { /* in-memory only */ }
+  }
+
+  /* ---------- check and exam scores: memory copy first, storage second ---------- */
+  function isInt(n) {
+    return typeof n === 'number' && isFinite(n) && Math.floor(n) === n;
+  }
+  function isPlainObject(v) {
+    return v !== null && typeof v === 'object' && !Array.isArray(v);
+  }
+  function readStored(key) {
+    try { return win.localStorage.getItem(key); } catch (err) { return null; }
+  }
+  function writeStored(key, value) {
+    try { win.localStorage.setItem(key, value); } catch (err) { /* the memory copy still holds it */ }
+  }
+  function parseStored(key) {
+    var raw = readStored(key);
+    if (typeof raw !== 'string') { return {}; }
+    try {
+      var parsed = JSON.parse(raw);
+      return isPlainObject(parsed) ? parsed : {};
+    } catch (err) {
+      return {};
+    }
+  }
+  /* Checks: {LESSONID: {best: n}}, n an integer 0..3, ids must be loaded lessons. Passed is derived (best >= 2). */
+  function normalizeChecks(raw) {
+    var out = {};
+    var ids = Object.keys(raw);
+    for (var i = 0; i < ids.length; i++) {
+      var id = ids[i];
+      var entry = raw[id];
+      if (!hasOwn(STATE.byId, id) || !isPlainObject(entry)) { continue; }
+      if (!isInt(entry.best) || entry.best < 0 || entry.best > CHECK_MAX) { continue; }
+      out[id] = { best: entry.best };
+    }
+    return out;
+  }
+  function loadChecks() {
+    if (store.checks === null) { store.checks = normalizeChecks(parseStored(CHECK_KEY)); }
+    return store.checks;
+  }
+  /* Best only ever increases. Memory is updated before storage, so a failed write still shows. */
+  function saveCheckBest(id, score) {
+    var checks = loadChecks();
+    var prev = hasOwn(checks, id) ? checks[id].best : 0;
+    if (!isInt(score) || score <= prev || score > CHECK_MAX) { return prev; }
+    checks[id] = { best: score };
+    writeStored(CHECK_KEY, JSON.stringify(checks));
+    return score;
+  }
+  /* Exam size for a module: 10, or the whole pool when the pool is smaller. */
+  function examPool(mod) {
+    var out = [];
+    for (var i = 0; i < STATE.order.length; i++) {
+      var entry = STATE.order[i];
+      if (entry.module !== mod || !entry.hasCheck) { continue; }
+      for (var c = 0; c < CHECK_MAX; c++) { out.push({ entry: entry, idx: c }); }
+    }
+    return out;
+  }
+  function examSize(mod) {
+    return Math.min(EXAM_MAX, examPool(mod).length);
+  }
+  /* A score is an integer 0..size of its own module (the exam size, not always 10). */
+  function isExamScore(mod, n) {
+    return isInt(n) && n >= 0 && n <= examSize(mod);
+  }
+  /* Exams: {MODULE: n}, n an integer number 0..size (objects are rejected). */
+  function normalizeExams(raw) {
+    var out = {};
+    for (var i = 0; i < EXAM_MODULES.length; i++) {
+      var mod = EXAM_MODULES[i];
+      if (hasOwn(raw, mod) && isExamScore(mod, raw[mod])) { out[mod] = raw[mod]; }
+    }
+    return out;
+  }
+  function loadExams() {
+    if (store.exams === null) { store.exams = normalizeExams(parseStored(EXAM_KEY)); }
+    return store.exams;
+  }
+  /* Best exam score per module. Returns the best now held, or null for an invalid call. */
+  function saveExamBest(mod, n) {
+    if (EXAM_MODULES.indexOf(mod) === -1 || !isExamScore(mod, n)) { return null; }
+    var exams = loadExams();
+    var prev = hasOwn(exams, mod) ? exams[mod] : 0;
+    if (n <= prev) { return prev; }
+    exams[mod] = n;
+    writeStored(EXAM_KEY, JSON.stringify(exams));
+    return n;
+  }
+  /* Writes the normalized exam map even when the best did not change, so garbage is dropped. */
+  function persistExams() {
+    writeStored(EXAM_KEY, JSON.stringify(loadExams()));
   }
 
   /* ---------- done state: JSON array of known ids, unique ---------- */
@@ -131,7 +233,8 @@
       var order = m ? m.order : (typeof lesson.order === 'number' ? lesson.order : 9999);
       entries.push({
         lesson: lesson, id: lesson.id, track: track, order: order,
-        module: m ? m.module : (lesson.module || 'core'), idx: i, tIdx: trackIndex(track)
+        module: m ? m.module : (lesson.module || 'core'), idx: i, tIdx: trackIndex(track),
+        hasCheck: validCheck(lesson.check)
       });
       if (!IDS) { STATE.known[lesson.id] = true; }
     }
@@ -141,7 +244,7 @@
     STATE.order = entries;
     STATE.byId = {};
     for (i = 0; i < entries.length; i++) { STATE.byId[entries[i].id] = entries[i]; }
-    STATE.total = IDS && known.length > 0 ? known.length : entries.length;
+    STATE.total = entries.length;
   }
   function moduleList(mod) {
     return STATE.order.filter(function (entry) { return entry.module === mod; });
@@ -183,6 +286,7 @@
       btn.type = 'button';
       btn.setAttribute('data-testid', 'lesson-item-' + entry.id);
       btn.addEventListener('click', makeItemHandler(entry.id));
+      setPassedMark(btn, entry);
       li.appendChild(btn);
       group.list.appendChild(li);
       group.items.push({ entry: entry, li: li });
@@ -190,6 +294,7 @@
     }
     applyFilter();
     markCurrent();
+    renderExamSide();
   }
   function applyFilter() {
     var needle = STATE.query.toLowerCase();
@@ -232,10 +337,83 @@
     }
   }
   function syncModules() {
-    for (var i = 0; i < MODULE_BUTTONS.length; i++) {
-      var btn = $(MODULE_BUTTONS[i][1]);
-      if (btn) { btn.setAttribute('aria-pressed', MODULE_BUTTONS[i][0] === STATE.mod ? 'true' : 'false'); }
+    for (var id in STATE.modButtons) {
+      if (hasOwn(STATE.modButtons, id)) {
+        STATE.modButtons[id].setAttribute('aria-pressed', id === STATE.mod ? 'true' : 'false');
+      }
     }
+  }
+  /* Builds the module bar from LESSON_IDS.MODULES; without it the static core and ebpf buttons stay. */
+  function setupModules() {
+    var bar = $('modules');
+    var defs = IDS && Array.isArray(IDS.MODULES) ? IDS.MODULES : [];
+    var i;
+    STATE.modButtons = {};
+    if (bar && defs.length > 0) {
+      clear(bar);
+      for (i = 0; i < defs.length; i++) {
+        var def = defs[i];
+        if (!def || typeof def.id !== 'string' || typeof def.name !== 'string') { continue; }
+        var btn = el('button', 'tab mod-btn');
+        btn.type = 'button';
+        btn.setAttribute('data-testid', 'module-' + def.id);
+        btn.setAttribute('aria-pressed', 'false');
+        addAll(btn, [el('span', 'mod-name', def.name), doc.createTextNode(' '), el('span', 'mod-desc', def.desc || ''), doc.createTextNode(' '), el('span', 'mod-count', '')]);
+        bar.appendChild(btn);
+        STATE.modButtons[def.id] = btn;
+      }
+    } else {
+      var fallback = ['core', 'ebpf'];
+      for (i = 0; i < fallback.length; i++) {
+        var node = $('module-' + fallback[i]);
+        if (node) { STATE.modButtons[fallback[i]] = node; }
+      }
+    }
+    for (var id in STATE.modButtons) {
+      if (hasOwn(STATE.modButtons, id)) {
+        STATE.modButtons[id].addEventListener('click', makeModuleHandler(id));
+      }
+    }
+  }
+  function renderModuleCounts() {
+    for (var id in STATE.modButtons) {
+      if (!hasOwn(STATE.modButtons, id)) { continue; }
+      var count = moduleList(id).length;
+      setText(q(STATE.modButtons[id], '.mod-count'), count + (count === 1 ? ' lesson' : ' lessons'));
+      /* A module whose lesson files are not published yet stays out of sight. */
+      if (count === 0) { STATE.modButtons[id].setAttribute('hidden', ''); } else { STATE.modButtons[id].removeAttribute('hidden'); }
+    }
+  }
+  function quizPassed(entry) {
+    if (!entry || !entry.hasCheck) { return false; }
+    var checks = loadChecks();
+    return hasOwn(checks, entry.id) && checks[entry.id].best >= PASS_AT;
+  }
+  function setPassedMark(btn, entry) {
+    var mark = q(btn, '.lx-pass-mark');
+    if (quizPassed(entry)) {
+      btn.setAttribute('data-quiz', 'passed');
+      if (!mark) { btn.appendChild(el('span', 'lx-pass-mark', 'Quiz passed')); }
+    } else {
+      btn.removeAttribute('data-quiz');
+      if (mark) { btn.removeChild(mark); }
+    }
+  }
+  function updateQuizMarks() {
+    for (var id in STATE.buttons) {
+      if (hasOwn(STATE.buttons, id)) { setPassedMark(STATE.buttons[id], STATE.byId[id]); }
+    }
+    renderQuizProgress();
+  }
+  function renderQuizProgress() {
+    var total = 0;
+    var passed = 0;
+    for (var i = 0; i < STATE.order.length; i++) {
+      if (!STATE.order[i].hasCheck) { continue; }
+      total++;
+      if (quizPassed(STATE.order[i])) { passed++; }
+    }
+    setText($('quiz-progress'), passed + ' / ' + total + ' quizzes passed');
   }
 
   /* ---------- lesson sections: part A ---------- */
@@ -417,6 +595,192 @@
     }
     return li;
   }
+  /* ---------- hook, diagram-2 and check card (built only when the lesson has them) ---------- */
+  function slotNode(name) {
+    return doc.querySelector('[data-slot="' + name + '"]');
+  }
+  function focusNode(node) {
+    if (node && typeof node.focus === 'function') { node.focus(); }
+  }
+  function renderHook(lesson) {
+    var slot = clear(slotNode('hook'));
+    if (!slot || typeof lesson.hook !== 'string' || lesson.hook === '') { return; }
+    var box = el('aside', 'lx-hook');
+    box.setAttribute('data-testid', 'hook');
+    box.setAttribute('aria-label', 'Pager goes off');
+    addAll(box, [el('p', 'lx-hook-label', 'Pager goes off'), el('p', 'lx-hook-text', lesson.hook)]);
+    slot.appendChild(box);
+  }
+  function renderDiagram2(lesson) {
+    var slot = clear(slotNode('diagram2'));
+    var d2 = lesson.diagram2;
+    if (!slot || !d2 || typeof d2 !== 'object' || !d2.spec) { return; }
+    var sec = el('section', 'lx-card');
+    sec.setAttribute('data-testid', 'diagram-2');
+    sec.setAttribute('aria-labelledby', 'h-diagram2');
+    var head = el('h3', null, 'When it breaks');
+    head.id = 'h-diagram2';
+    var box = el('div', 'diagram');
+    box.setAttribute('role', 'region');
+    box.setAttribute('tabindex', '0');
+    box.setAttribute('aria-label', 'When it breaks diagram, scrollable');
+    box.appendChild(diagramNode(d2));
+    var text = el('details', 'lx-details');
+    addAll(text, [el('summary', null, 'Text version'), el('p', 'diagram-alt', d2.alt)]);
+    addAll(sec, [head, el('h4', 'lx-d2-title', d2.title), box, text]);
+    slot.appendChild(sec);
+  }
+  function validCheck(check) {
+    if (!Array.isArray(check) || check.length !== CHECK_MAX) { return false; }
+    for (var i = 0; i < check.length; i++) {
+      var item = check[i];
+      if (!item || typeof item.q !== 'string' || item.q === '') { return false; }
+      if (typeof item.why !== 'string' || item.why === '') { return false; }
+      if (!Array.isArray(item.options) || item.options.length !== 4) { return false; }
+      for (var j = 0; j < 4; j++) {
+        var opt = item.options[j];
+        if (typeof opt !== 'string' || opt === '') { return false; }
+        for (var k = 0; k < j; k++) {
+          if (item.options[k] === opt) { return false; }
+        }
+      }
+      if (!isInt(item.answer) || item.answer < 0 || item.answer > 3) { return false; }
+    }
+    return true;
+  }
+  function hashText(text) {
+    var h = 0;
+    for (var i = 0; i < text.length; i++) { h = (h * 31 + text.charCodeAt(i)) >>> 0; }
+    return h;
+  }
+  /* Deterministic display order: perm[displayIndex] = authoredIndex. Same seed, same order on every render. */
+  function optionOrder(seedText) {
+    var s = hashText(seedText) || 1;
+    var perm = [0, 1, 2, 3];
+    for (var i = 3; i > 0; i--) {
+      s ^= s << 13;
+      s ^= s >>> 17;
+      s ^= s << 5;
+      s = s >>> 0;
+      var j = s % (i + 1);
+      var tmp = perm[i];
+      perm[i] = perm[j];
+      perm[j] = tmp;
+    }
+    return perm;
+  }
+  function renderCheck(entry) {
+    var slot = clear(slotNode('check'));
+    if (!slot || !entry.hasCheck) { return; }
+    var lesson = entry.lesson;
+    var items = lesson.check;
+    var orders = items.map(function (item, i) { return optionOrder(lesson.id + ':' + (i + 1)); });
+    var chosen = [null, null, null];
+    var fieldsets = [];
+    var buttons = [];
+    var card = el('section', 'lx-card lx-check');
+    card.setAttribute('data-testid', 'check');
+    card.setAttribute('aria-labelledby', 'check-title');
+    var title = el('h3', null, 'Check yourself');
+    title.id = 'check-title';
+    title.setAttribute('tabindex', '-1');
+    title.setAttribute('data-testid', 'check-title');
+    var intro = el('p', 'lx-note', 'Three scenario questions. Pick one answer each. The reason appears right after you answer.');
+    var list = el('div', 'lx-check-list');
+    var score = el('p', 'lx-check-score');
+    score.setAttribute('data-testid', 'check-score');
+    var status = el('p', 'lx-check-status');
+    status.setAttribute('data-testid', 'check-status');
+    var retry = el('button', 'btn', 'Try again');
+    retry.type = 'button';
+    retry.disabled = true;
+    retry.setAttribute('data-testid', 'check-retry');
+
+    function answeredCount() {
+      var n = 0;
+      for (var i = 0; i < chosen.length; i++) { if (chosen[i] !== null) { n++; } }
+      return n;
+    }
+    function correctK(i) {
+      return orders[i].indexOf(items[i].answer) + 1;
+    }
+    function rightCount() {
+      var n = 0;
+      for (var i = 0; i < chosen.length; i++) { if (chosen[i] === correctK(i)) { n++; } }
+      return n;
+    }
+    function refresh() {
+      var done = answeredCount();
+      var right = rightCount();
+      setText(score, done < CHECK_MAX ? 'Answered ' + done + ' of ' + CHECK_MAX : 'Score: ' + right + ' / ' + CHECK_MAX);
+      setText(status, done < CHECK_MAX ? '' : (right >= PASS_AT ? 'Passed' : 'Not passed yet - retry'));
+      retry.disabled = done < CHECK_MAX;
+    }
+    function lock(i, k) {
+      var right = correctK(i);
+      var row = buttons[i];
+      for (var j = 0; j < 4; j++) {
+        row[j].disabled = true;
+        row[j].setAttribute('aria-disabled', 'true');
+      }
+      row[right - 1].setAttribute('data-correct', 'true');
+      if (k !== right) { row[k - 1].setAttribute('data-chosen-wrong', 'true'); }
+      var ok = k === right;
+      var fb = el('div', ok ? 'lx-feedback is-right' : 'lx-feedback is-wrong');
+      fb.setAttribute('data-testid', 'check-feedback-' + (i + 1));
+      fb.setAttribute('role', 'status');
+      fb.setAttribute('tabindex', '-1');
+      addAll(fb, [
+        el('p', 'fb-label', ok ? 'Correct.' : 'Not quite.'),
+        el('p', 'fb-why', items[i].why),
+        el('p', 'fb-answer', 'Correct answer: ' + items[i].options[items[i].answer])
+      ]);
+      fieldsets[i].appendChild(fb);
+      focusNode(fb);
+    }
+    function answer(i, k) {
+      if (chosen[i] !== null) { return; }
+      chosen[i] = k;
+      lock(i, k);
+      refresh();
+      if (answeredCount() === CHECK_MAX) {
+        saveCheckBest(entry.id, rightCount());
+        updateQuizMarks();
+      }
+    }
+    function bindAnswer(btn, i, k) {
+      btn.addEventListener('click', function () { answer(i, k); });
+    }
+    for (var i = 0; i < items.length; i++) {
+      var fs = el('fieldset', 'lx-q');
+      fs.setAttribute('data-testid', 'check-q-' + (i + 1));
+      fs.appendChild(el('legend', 'lx-q-legend', items[i].q));
+      var opts = el('div', 'lx-opts');
+      var row = [];
+      for (var k = 1; k <= 4; k++) {
+        var btn = el('button', 'lx-opt', items[i].options[orders[i][k - 1]]);
+        btn.type = 'button';
+        btn.setAttribute('data-testid', 'check-opt-' + (i + 1) + '-' + k);
+        bindAnswer(btn, i, k);
+        row.push(btn);
+        opts.appendChild(btn);
+      }
+      fs.appendChild(opts);
+      fieldsets.push(fs);
+      buttons.push(row);
+      list.appendChild(fs);
+    }
+    retry.addEventListener('click', function () {
+      if (answeredCount() < CHECK_MAX) { return; }
+      renderCheck(entry);
+      focusNode($('check-title'));
+    });
+    addAll(card, [title, intro, list, score, status, retry]);
+    slot.appendChild(card);
+    refresh();
+  }
+
+  /* ---------- lesson sections: part C ---------- */
   function renderLesson(entry) {
     var lesson = entry.lesson;
     setHidden($('lesson-error'), true);
@@ -424,13 +788,16 @@
     renderChips(lesson, entry);
     setText($('lesson-title'), lesson.title);
     renderAnalogy(lesson);
+    renderHook(lesson);
     renderBigIdea(lesson);
     renderDiagram(lesson);
+    renderDiagram2(lesson);
     renderFlow(lesson);
     renderUseCase(lesson);
     renderCommands(lesson);
     fillList($('pitfalls'), lesson.pitfalls, textItem);
     fillList($('recap'), lesson.recap, textItem);
+    renderCheck(entry);
     renderPractice(lesson);
     renderFacts(lesson);
     fillList($('sources'), lesson.sources, sourceItem);
@@ -464,15 +831,10 @@
   }
   function renderProgress() {
     var progress = $('progress');
-    setText(progress, readDone().length + ' / ' + STATE.total + ' done');
-    if (progress) {
-      var core = 0;
-      var ebpf = 0;
-      for (var i = 0; i < STATE.order.length; i++) {
-        if (STATE.order[i].module === 'ebpf') { ebpf++; } else { core++; }
-      }
-      progress.setAttribute('title', readDone().length + ' of ' + STATE.total + ' lessons done (' + core + ' core, ' + ebpf + ' eBPF)');
-    }
+    var done = readDone().length;
+    setText(progress, done + ' / ' + STATE.total + ' done');
+    if (progress) { progress.setAttribute('title', done + ' of ' + STATE.total + ' lessons done'); }
+    renderQuizProgress();
   }
   function renderDone(id) {
     var btn = $('done-toggle');
@@ -508,10 +870,244 @@
     if (title && typeof title.focus === 'function') { title.focus(); }
   }
 
+  /* ---------- module exam: sidebar entry, sampling, exam view ---------- */
+  function moduleName(mod) {
+    var defs = IDS && Array.isArray(IDS.MODULES) ? IDS.MODULES : [];
+    for (var i = 0; i < defs.length; i++) {
+      if (defs[i] && defs[i].id === mod && typeof defs[i].name === 'string') { return defs[i].name; }
+    }
+    return mod;
+  }
+  function removeNode(node) {
+    if (node && node.parentNode) { node.parentNode.removeChild(node); }
+  }
+  function shuffleList(list) {
+    for (var i = list.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var tmp = list[i];
+      list[i] = list[j];
+      list[j] = tmp;
+    }
+    return list;
+  }
+  /* Random sample without repeats, at most EXAM_PER_LESSON per lesson while the pool allows. */
+  function sampleExam(mod) {
+    var pool = shuffleList(examPool(mod));
+    var size = Math.min(EXAM_MAX, pool.length);
+    var perLesson = {};
+    var picked = [];
+    var skipped = [];
+    var i;
+    for (i = 0; i < pool.length && picked.length < size; i++) {
+      var id = pool[i].entry.id;
+      var used = hasOwn(perLesson, id) ? perLesson[id] : 0;
+      if (used < EXAM_PER_LESSON) {
+        picked.push(pool[i]);
+        perLesson[id] = used + 1;
+      } else {
+        skipped.push(pool[i]);
+      }
+    }
+    for (i = 0; i < skipped.length && picked.length < size; i++) { picked.push(skipped[i]); }
+    return picked;
+  }
+  function examCorrectK(it) {
+    return it.order.indexOf(it.item.answer) + 1;
+  }
+  function buildExam(mod) {
+    var picks = sampleExam(mod);
+    var attempt = ++STATE.attempt;
+    var items = [];
+    for (var i = 0; i < picks.length; i++) {
+      items.push({
+        entry: picks[i].entry,
+        item: picks[i].entry.lesson.check[picks[i].idx],
+        order: optionOrder('exam:' + mod + ':' + attempt + ':' + (i + 1)),
+        chosen: null,
+        buttons: [],
+        fs: null
+      });
+    }
+    return { mod: mod, items: items, size: items.length, answered: 0, score: 0, progress: null, result: null, section: null };
+  }
+  function makeExamPick(state, i, k) {
+    return function () { examAnswer(state, i, k); };
+  }
+  function examItemNode(state, i) {
+    var it = state.items[i];
+    var fs = el('fieldset', 'lx-q');
+    fs.setAttribute('data-testid', 'exam-q-' + (i + 1));
+    fs.appendChild(el('legend', 'lx-q-legend', (i + 1) + '. ' + it.item.q));
+    var opts = el('div', 'lx-opts');
+    for (var k = 1; k <= 4; k++) {
+      var btn = el('button', 'lx-opt', it.item.options[it.order[k - 1]]);
+      btn.type = 'button';
+      btn.setAttribute('data-testid', 'exam-opt-' + (i + 1) + '-' + k);
+      btn.addEventListener('click', makeExamPick(state, i, k));
+      it.buttons.push(btn);
+      opts.appendChild(btn);
+    }
+    fs.appendChild(opts);
+    it.fs = fs;
+    return fs;
+  }
+  function examAnswer(state, i, k) {
+    var it = state.items[i];
+    if (it.chosen !== null) { return; }
+    it.chosen = k;
+    var right = examCorrectK(it);
+    var ok = k === right;
+    for (var j = 0; j < 4; j++) {
+      it.buttons[j].disabled = true;
+      it.buttons[j].setAttribute('aria-disabled', 'true');
+    }
+    it.buttons[right - 1].setAttribute('data-correct', 'true');
+    if (!ok) { it.buttons[k - 1].setAttribute('data-chosen-wrong', 'true'); }
+    if (ok) { state.score++; }
+    state.answered++;
+    var fb = el('div', ok ? 'lx-feedback is-right' : 'lx-feedback is-wrong');
+    fb.setAttribute('data-testid', 'exam-feedback-' + (i + 1));
+    fb.setAttribute('role', 'status');
+    fb.setAttribute('tabindex', '-1');
+    addAll(fb, [
+      el('p', 'fb-label', ok ? 'Correct.' : 'Not quite.'),
+      el('p', 'fb-why', it.item.why),
+      el('p', 'fb-answer', 'Correct answer: ' + it.item.options[it.item.answer])
+    ]);
+    it.fs.appendChild(fb);
+    focusNode(fb);
+    setText(state.progress, 'Answered ' + state.answered + ' of ' + state.size);
+    if (state.answered === state.size) { finishExam(state); }
+  }
+  function makeReviewLink(id) {
+    return function (ev) {
+      if (ev && typeof ev.preventDefault === 'function') { ev.preventDefault(); }
+      closeExam();
+      choose(id, { focus: true, writeHash: true });
+    };
+  }
+  function reviewSection(state) {
+    var sec = el('section', 'lx-card lx-exam-review');
+    sec.setAttribute('data-testid', 'exam-review');
+    sec.setAttribute('aria-labelledby', 'exam-review-title');
+    var head = el('h3', null, 'Lessons to revisit');
+    head.id = 'exam-review-title';
+    sec.appendChild(head);
+    var seen = {};
+    var count = 0;
+    var list = el('ul', 'lx-bullets');
+    for (var i = 0; i < state.items.length; i++) {
+      var it = state.items[i];
+      if (it.chosen === examCorrectK(it) || hasOwn(seen, it.entry.id)) { continue; }
+      seen[it.entry.id] = true;
+      count++;
+      var a = el('a', null, it.entry.id + ' ' + it.entry.lesson.title);
+      a.setAttribute('href', '#' + it.entry.id);
+      a.addEventListener('click', makeReviewLink(it.entry.id));
+      list.appendChild(addAll(el('li'), [a]));
+    }
+    if (count === 0) {
+      sec.appendChild(el('p', 'lx-note', 'No missed questions. Every answer in this exam was right.'));
+    } else {
+      sec.appendChild(list);
+    }
+    return sec;
+  }
+  function finishExam(state) {
+    clear(state.result);
+    var score = el('p', 'lx-exam-score', 'Score: ' + state.score + ' / ' + state.size);
+    score.setAttribute('data-testid', 'exam-score');
+    addAll(state.result, [score, reviewSection(state)]);
+    saveExamBest(state.mod, state.score);
+    persistExams();
+    renderExamSide();
+  }
+  function buildExamSection(state) {
+    var sec = el('section', 'lx-card lx-exam');
+    sec.setAttribute('data-testid', 'exam');
+    sec.setAttribute('aria-labelledby', 'exam-title');
+    var title = el('h2', 'lx-title lx-exam-title', 'Module exam: ' + moduleName(state.mod));
+    title.id = 'exam-title';
+    title.setAttribute('tabindex', '-1');
+    title.setAttribute('data-testid', 'exam-title');
+    var intro = el('p', 'lx-note', state.size + ' questions from this module lesson checks, picked at random. Pick one answer each. The reason appears right after you answer.');
+    state.progress = el('p', 'lx-exam-progress', 'Answered 0 of ' + state.size);
+    state.progress.setAttribute('data-testid', 'exam-progress');
+    var list = el('div', 'lx-check-list');
+    for (var i = 0; i < state.items.length; i++) { list.appendChild(examItemNode(state, i)); }
+    state.result = el('div', 'lx-exam-result');
+    var nav = el('nav', 'lx-nav');
+    nav.setAttribute('aria-label', 'Exam navigation');
+    var restart = el('button', 'btn', 'New sample');
+    restart.type = 'button';
+    restart.setAttribute('data-testid', 'exam-restart');
+    restart.addEventListener('click', function () { startExam(); });
+    var close = el('button', 'btn', 'Back to lessons');
+    close.type = 'button';
+    close.setAttribute('data-testid', 'exam-close');
+    close.addEventListener('click', function () { closeExam(); focusTitle(); });
+    addAll(nav, [restart, close]);
+    addAll(sec, [title, intro, state.progress, list, state.result, nav]);
+    return sec;
+  }
+  /* Removes the lesson article and its error panel from the DOM (not hidden); a comment marks their place. */
+  function detachLesson() {
+    var article = $('lesson');
+    if (!article || !article.parentNode) { return false; }
+    var anchor = doc.createComment('lesson view');
+    article.parentNode.insertBefore(anchor, article);
+    var nodes = [$('lesson-error'), article];
+    STATE.slot = { anchor: anchor, nodes: nodes };
+    for (var i = 0; i < nodes.length; i++) { removeNode(nodes[i]); }
+    return true;
+  }
+  function dropExamView() {
+    if (!STATE.exam) { return; }
+    removeNode(STATE.exam.section);
+    STATE.exam = null;
+  }
+  function closeExam() {
+    if (!STATE.exam) { return; }
+    dropExamView();
+    var slot = STATE.slot;
+    STATE.slot = null;
+    if (!slot || !slot.anchor.parentNode) { return; }
+    for (var i = 0; i < slot.nodes.length; i++) {
+      if (slot.nodes[i]) { slot.anchor.parentNode.insertBefore(slot.nodes[i], slot.anchor); }
+    }
+    removeNode(slot.anchor);
+  }
+  function startExam() {
+    var mod = STATE.mod;
+    if (examSize(mod) === 0) { return; }
+    if (STATE.exam) {
+      dropExamView();
+    } else if (!detachLesson()) {
+      return;
+    }
+    var state = buildExam(mod);
+    state.section = buildExamSection(state);
+    STATE.exam = state;
+    STATE.slot.anchor.parentNode.insertBefore(state.section, STATE.slot.anchor);
+    focusNode($('exam-title'));
+  }
+  function renderExamSide() {
+    var btn = $('exam-start');
+    var best = $('best-score');
+    var size = examSize(STATE.mod);
+    if (btn) { btn.disabled = size === 0; }
+    if (!best) { return; }
+    var exams = loadExams();
+    setText(best, hasOwn(exams, STATE.mod)
+      ? 'Best exam score: ' + exams[STATE.mod] + ' / ' + size
+      : 'No exam taken yet');
+  }
+
   /* ---------- selection and events ---------- */
   function choose(id, opts) {
     var entry = hasOwn(STATE.byId, id) ? STATE.byId[id] : null;
     if (!entry) { return false; }
+    closeExam();
     opts = opts || {};
     var moduleChanged = entry.module !== STATE.mod;
     STATE.mod = entry.module;
@@ -535,6 +1131,7 @@
   }
   function onModule(mod) {
     if (mod === STATE.mod) { return; }
+    closeExam();
     var items = moduleList(mod);
     if (items.length === 0) {
       STATE.mod = mod;
@@ -552,22 +1149,25 @@
   }
   function onHashChange() {
     var id = parseHash();
-    if (id === STATE.id) { return; }
+    var wasOpen = STATE.exam !== null;
+    closeExam();
+    if (id === STATE.id) {
+      if (wasOpen) { focusTitle(); }
+      return;
+    }
     if (hasOwn(STATE.byId, id)) {
       choose(id, { focus: true });
       return;
     }
     var items = moduleList(STATE.mod);
-    if (items.length > 0) { choose(items[0].id, {}); }
+    if (items.length > 0) { choose(items[0].id, { focus: wasOpen }); }
   }
   function bindClick(id, fn) {
     var node = $(id);
     if (node) { node.addEventListener('click', fn); }
   }
   function bind() {
-    for (var i = 0; i < MODULE_BUTTONS.length; i++) {
-      bindClick(MODULE_BUTTONS[i][1], makeModuleHandler(MODULE_BUTTONS[i][0]));
-    }
+    setupModules();
     var search = $('search');
     if (search) {
       search.addEventListener('input', function () {
@@ -584,6 +1184,7 @@
     bindClick('prev', function () { step(-1); });
     bindClick('next', function () { step(1); });
     bindClick('done-toggle', toggleDone);
+    bindClick('exam-start', function () { startExam(); });
     bindClick('theme-toggle', toggleTheme);
     win.addEventListener('hashchange', onHashChange);
   }
@@ -606,8 +1207,10 @@
       return;
     }
     bind();
+    win.SreLearnStore = { loadExams: loadExams, saveExamBest: saveExamBest };
     STATE.mod = 'core';
     renderList();
+    renderModuleCounts();
     renderProgress();
     var start = parseHash();
     if (!hasOwn(STATE.byId, start)) {
